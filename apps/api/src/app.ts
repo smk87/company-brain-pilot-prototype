@@ -1,24 +1,50 @@
-import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
+import Fastify, { type FastifyInstance } from 'fastify';
+
 import { loadConfig, type AppConfig } from './config.js';
+import { askRoutes } from './routes/ask.js';
+import { documentsRoutes } from './routes/documents.js';
 import { healthRoutes } from './routes/health.js';
+import { usersRoutes } from './routes/users.js';
+import { createDataStore, type DataStore } from './services/dataStore.js';
+import { createQaGraph, type LlmInvokeFn } from './services/qaGraph.js';
+
+export interface BuildAppOptions {
+  llmInvoke?: LlmInvokeFn;
+}
 
 export interface BuildAppResult {
   app: FastifyInstance;
   config: AppConfig;
+  dataStore: DataStore;
 }
 
 export const buildApp = async (
   configOverrides: Partial<AppConfig> = {},
+  options: BuildAppOptions = {},
 ): Promise<BuildAppResult> => {
   const config = loadConfig(configOverrides);
+  const dataStore = await createDataStore(config.dataDir);
+  const qaGraph = createQaGraph({
+    dataStore,
+    mistralApiKey: config.mistralApiKey,
+    mistralModel: config.mistralModel,
+    llmInvoke: options.llmInvoke,
+  });
 
   const app = Fastify({
     logger: process.env.NODE_ENV !== 'test',
   });
 
+  for (const warning of dataStore.getWarnings()) {
+    app.log.warn(warning);
+  }
+
   await app.register(cors, { origin: true });
   await app.register(healthRoutes);
+  await app.register(usersRoutes, { dataStore });
+  await app.register(documentsRoutes, { dataStore });
+  await app.register(askRoutes, { qaGraph });
 
-  return { app, config };
+  return { app, config, dataStore };
 };
