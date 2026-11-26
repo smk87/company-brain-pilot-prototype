@@ -58,3 +58,12 @@ export interface UpdateUserAccessGroupsRequest {
   actorUserId: string;
   accessGroups: string[];
 }
+
+export interface SyncResponse {
+  configured: boolean;
+  syncedAt: string | null;
+  userCount: number;
+  documentCount: number;
+  warnings: string[];
+  error?: string;
+}
