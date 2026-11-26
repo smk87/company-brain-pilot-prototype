@@ -7,9 +7,16 @@ import type {
 import { describe, expect, it } from 'vitest';
 
 import { buildApp } from '../src/app.js';
+import type { LlmInvokeFn } from '../src/services/qaGraph.js';
 import { createMockDriveFetch } from './helpers/mockDriveFetch.js';
 
-const buildFixtureApp = (nowFn?: () => number) => {
+const mockLlmInvoke: LlmInvokeFn = (messages) => {
+  const rawContent: unknown = messages[1].content;
+  const content = typeof rawContent === 'string' ? rawContent : '';
+  return Promise.resolve(`Synthesized:\n${content}`);
+};
+
+const buildFixtureApp = (nowFn?: () => number, includeLlm = true) => {
   const mockDrive = createMockDriveFetch({
     usersCsv: [
       'user_id,name,title,role,email,access_groups',
@@ -53,8 +60,13 @@ const buildFixtureApp = (nowFn?: () => number) => {
           googleDriveFolderId: 'drive-root-123',
           googleDriveApiKey: 'test-api-key',
           driveSyncTtlMs: 60_000,
+          groqApiKey: includeLlm ? 'test-groq-key' : '',
         },
-        { fetchFn: mockDrive.fetchFn, nowFn },
+        {
+          fetchFn: mockDrive.fetchFn,
+          nowFn,
+          llmInvoke: includeLlm ? mockLlmInvoke : undefined,
+        },
       ),
   };
 };
@@ -276,8 +288,29 @@ describe('API routes', () => {
       expect(opsAsk.statusCode).toBe(200);
       const opsBody = opsAsk.json<AskResponse>();
       expect(opsBody.refused).toBe(false);
+      expect(opsBody.mode).toBe('groq');
       expect(opsBody.answer).toContain('OPS-V3-2026');
       expect(opsBody.citations.map((c) => c.doc_id)).toEqual(['DOC-001']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('POST /api/ask returns 503 when GROQ_API_KEY is missing and documents match', async () => {
+    const { start } = buildFixtureApp(undefined, false);
+    const { app } = await start();
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/ask',
+        payload: {
+          userId: 'u-nadia',
+          question: 'What is the current operations onboarding checklist?',
+        },
+      });
+      expect(response.statusCode).toBe(503);
+      expect(response.json<{ error: string }>().error).toContain('GROQ_API_KEY');
     } finally {
       await app.close();
     }

@@ -1,6 +1,6 @@
 # Company Brain Pilot
 
-Monorepo pilot for **Cedarline Property Management** built with **React 19** (`apps/web`), **Fastify v5** + **LangGraph** + **Mistral AI** (`apps/api`), and shared TypeScript contracts (`packages/shared`) using Yarn workspaces.
+Monorepo pilot for **Cedarline Property Management** built with **React 19** (`apps/web`), **Fastify v5** + **LangGraph** + **Groq AI** (`apps/api`), and shared TypeScript contracts (`packages/shared`) using Yarn workspaces.
 
 ## Setup
 
@@ -19,8 +19,8 @@ cp .env.example .env
 - `GOOGLE_DRIVE_FOLDER_ID`: Google Drive folder ID (or full `https://drive.google.com/drive/folders/...` URL) of the shared `data` folder containing `users.csv`, `manifest.csv`, and a `documents/` subfolder. Share the folder as **Anyone with the link (Viewer)**.
 - `GOOGLE_DRIVE_API_KEY`: Google Cloud API key with the **Google Drive API** enabled.
 - `DRIVE_SYNC_TTL_MS`: Automatic cache refresh interval in milliseconds (defaults to `60000`; set `0` to disable TTL auto-refresh).
-- `MISTRAL_API_KEY`: Optional Mistral API key for LLM synthesis (`ChatMistralAI`). When omitted or empty, the Q&A pipeline runs cleanly in deterministic extractive fallback mode (`mode: "fallback"`).
-- `MISTRAL_MODEL`: Mistral model name (defaults to `mistral-small-latest`).
+- `GROQ_API_KEY`: Groq API key for LLM synthesis (`ChatGroq` via `@langchain/groq`). Required when answering matched questions (`POST /api/ask` returns `503` if unset).
+- `GROQ_MODEL`: Groq model name (defaults to `openai/gpt-oss-120b`).
 - `PORT` / `HOST`: Fastify server bind settings (defaults to `3001` and `127.0.0.1`).
 
 ## Google Drive Folder Structure

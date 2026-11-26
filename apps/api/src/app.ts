@@ -36,9 +36,10 @@ export const buildApp = async (
   });
   const qaGraph = createQaGraph({
     dataStore,
-    mistralApiKey: config.mistralApiKey,
-    mistralModel: config.mistralModel,
+    groqApiKey: config.groqApiKey,
+    groqModel: config.groqModel,
     llmInvoke: options.llmInvoke,
+    fetchFn: options.fetchFn,
   });
 
   const app = Fastify({

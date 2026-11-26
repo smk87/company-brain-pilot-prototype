@@ -45,7 +45,7 @@ export interface AskRequest {
   question: string;
 }
 
-export type SynthesisMode = 'mistral' | 'fallback' | 'refusal';
+export type SynthesisMode = 'groq' | 'refusal';
 
 export interface AskResponse {
   answer: string;

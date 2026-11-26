@@ -7,11 +7,11 @@ export interface AppConfig {
   googleDriveFolderId?: string;
   googleDriveApiKey?: string;
   driveSyncTtlMs: number;
-  mistralApiKey?: string;
-  mistralModel: string;
+  groqApiKey?: string;
+  groqModel: string;
 }
 
-const DEFAULT_MISTRAL_MODEL = 'mistral-small-latest';
+const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
 const DEFAULT_DRIVE_SYNC_TTL_MS = 60_000;
 
 export const getRepoRoot = (): string => {
@@ -51,12 +51,10 @@ export const loadConfig = (overrides: Partial<AppConfig> = {}): AppConfig => {
   const googleDriveFolderId = extractDriveFolderId(process.env.GOOGLE_DRIVE_FOLDER_ID);
   const googleDriveApiKey = process.env.GOOGLE_DRIVE_API_KEY?.trim();
   const driveSyncTtlMs = parseDriveSyncTtlMs(process.env.DRIVE_SYNC_TTL_MS);
-  const rawMistralApiKey = process.env.MISTRAL_API_KEY?.trim();
-  const rawMistralModel = process.env.MISTRAL_MODEL?.trim();
-  const mistralModel =
-    rawMistralModel && rawMistralModel.length > 0
-      ? rawMistralModel
-      : DEFAULT_MISTRAL_MODEL;
+  const rawGroqApiKey = process.env.GROQ_API_KEY?.trim();
+  const rawGroqModel = process.env.GROQ_MODEL?.trim();
+  const groqModel =
+    rawGroqModel && rawGroqModel.length > 0 ? rawGroqModel : DEFAULT_GROQ_MODEL;
 
   return {
     port: Number.isFinite(port) ? port : 3001,
@@ -64,8 +62,8 @@ export const loadConfig = (overrides: Partial<AppConfig> = {}): AppConfig => {
     ...(googleDriveFolderId ? { googleDriveFolderId } : {}),
     ...(googleDriveApiKey ? { googleDriveApiKey } : {}),
     driveSyncTtlMs,
-    ...(rawMistralApiKey ? { mistralApiKey: rawMistralApiKey } : {}),
-    mistralModel,
+    ...(rawGroqApiKey ? { groqApiKey: rawGroqApiKey } : {}),
+    groqModel,
     ...overrides,
   };
 };

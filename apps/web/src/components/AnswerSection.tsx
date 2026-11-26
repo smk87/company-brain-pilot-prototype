@@ -5,15 +5,8 @@ export interface AnswerSectionProps {
   errorMessage: string | null;
 }
 
-const formatModeLabel = (mode: SynthesisMode): string => {
-  if (mode === 'mistral') {
-    return 'Mistral AI Synthesis';
-  }
-  if (mode === 'fallback') {
-    return 'Extractive Fallback';
-  }
-  return 'Refusal Guard';
-};
+const formatModeLabel = (mode: SynthesisMode): string =>
+  mode === 'groq' ? 'Groq AI Synthesis' : 'Refusal Guard';
 
 export const AnswerSection = ({ response, errorMessage }: AnswerSectionProps) => {
   if (errorMessage) {

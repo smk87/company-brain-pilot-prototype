@@ -1,12 +1,11 @@
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
+import { ChatGroq } from '@langchain/groq';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
-import { ChatMistralAI } from '@langchain/mistralai';
 
 import type { AskResponse, DocumentRecord } from '@company-brain/shared';
 
 import {
   DEFAULT_REFUSAL_ANSWER,
-  buildFallbackAnswer,
   buildPromptContext,
   isRefusalAnswer,
   selectRankedDocuments,
@@ -15,13 +14,24 @@ import {
 } from '../helpers/qaGraph.js';
 import type { DataStore } from './dataStore.js';
 
+export class QaGraphError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'QaGraphError';
+    this.statusCode = statusCode;
+  }
+}
+
 export type LlmInvokeFn = (messages: [SystemMessage, HumanMessage]) => Promise<string>;
 
 export interface QaGraphDeps {
   dataStore: DataStore;
-  mistralApiKey?: string;
-  mistralModel: string;
+  groqApiKey?: string;
+  groqModel: string;
   llmInvoke?: LlmInvokeFn;
+  fetchFn?: typeof fetch;
 }
 
 export interface QaGraphService {
@@ -71,37 +81,61 @@ const extractMessageText = (content: unknown): string => {
   return '';
 };
 
-const createMistralInvoker = (
-  mistralApiKey: string | undefined,
-  mistralModel: string,
+const extractErrorStatus = (error: unknown): number => {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof (error as { status?: unknown }).status === 'number'
+  ) {
+    const status = (error as { status: number }).status;
+    return status >= 500 ? 502 : status;
+  }
+  return 502;
+};
+
+const createGroqInvoker = (
+  groqApiKey: string | undefined,
+  groqModel: string,
   customInvoker?: LlmInvokeFn,
+  fetchFn?: typeof fetch,
 ): LlmInvokeFn | undefined => {
   if (customInvoker) {
     return customInvoker;
   }
 
-  const trimmedKey = mistralApiKey?.trim();
+  const trimmedKey = groqApiKey?.trim();
   if (!trimmedKey) {
     return undefined;
   }
 
-  const model = new ChatMistralAI({
+  const model = new ChatGroq({
     apiKey: trimmedKey,
-    model: mistralModel,
-    temperature: 0,
+    model: groqModel,
+    temperature: 0.15,
+    ...(fetchFn ? { fetch: fetchFn } : {}),
   });
 
   return async (messages) => {
-    const result = await model.invoke(messages);
-    return extractMessageText(result.content);
+    try {
+      const result = await model.invoke(messages);
+      return extractMessageText(result.content);
+    } catch (error) {
+      if (error instanceof QaGraphError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new QaGraphError(extractErrorStatus(error), `Groq API error: ${message}`);
+    }
   };
 };
 
 export const createQaGraph = (deps: QaGraphDeps): QaGraphService => {
-  const llmInvoke = createMistralInvoker(
-    deps.mistralApiKey,
-    deps.mistralModel,
+  const llmInvoke = createGroqInvoker(
+    deps.groqApiKey,
+    deps.groqModel,
     deps.llmInvoke,
+    deps.fetchFn,
   );
 
   // Stage 1: refresh cached Drive data if stale, then enforce user access control strictly.
@@ -117,7 +151,7 @@ export const createQaGraph = (deps: QaGraphDeps): QaGraphService => {
     return { rankedDocs };
   };
 
-  // Stage 3: synthesize grounded answer via Mistral or deterministic fallback, or refuse.
+  // Stage 3: synthesize grounded answer via Groq AI, or refuse when no evidence exists.
   const synthesizeOrRefuse = async (state: QaState): Promise<Partial<QaState>> => {
     if (!state.question.trim() || state.rankedDocs.length === 0) {
       return {
@@ -130,50 +164,40 @@ export const createQaGraph = (deps: QaGraphDeps): QaGraphService => {
       };
     }
 
+    if (!llmInvoke) {
+      throw new QaGraphError(
+        503,
+        'GROQ_API_KEY is not configured. Set GROQ_API_KEY in .env to generate answers.',
+      );
+    }
+
     const citations = state.rankedDocs.map((item) => toCitation(item.document));
+    const promptContext = buildPromptContext(state.rankedDocs);
+    const messages: [SystemMessage, HumanMessage] = [
+      new SystemMessage(SYSTEM_PROMPT),
+      new HumanMessage(
+        `Question: ${state.question}\n\nAuthorized Sources:\n${promptContext}`,
+      ),
+    ];
+    const answer = (await llmInvoke(messages)).trim();
 
-    if (llmInvoke) {
-      const promptContext = buildPromptContext(state.rankedDocs);
-      const messages: [SystemMessage, HumanMessage] = [
-        new SystemMessage(SYSTEM_PROMPT),
-        new HumanMessage(
-          `Question: ${state.question}\n\nAuthorized Sources:\n${promptContext}`,
-        ),
-      ];
-      const synthesized = (await llmInvoke(messages)).trim();
-      const hasSynthesized = synthesized.length > 0;
-      const answer = hasSynthesized
-        ? synthesized
-        : buildFallbackAnswer(state.question, state.rankedDocs);
-
-      if (isRefusalAnswer(answer)) {
-        return {
-          response: {
-            answer,
-            citations: [],
-            refused: true,
-            mode: 'refusal',
-          },
-        };
-      }
-
+    if (!answer || isRefusalAnswer(answer)) {
       return {
         response: {
-          answer,
-          citations,
-          refused: false,
-          mode: hasSynthesized ? 'mistral' : 'fallback',
+          answer: answer || DEFAULT_REFUSAL_ANSWER,
+          citations: [],
+          refused: true,
+          mode: 'refusal',
         },
       };
     }
 
-    const fallbackAnswer = buildFallbackAnswer(state.question, state.rankedDocs);
     return {
       response: {
-        answer: fallbackAnswer,
+        answer,
         citations,
         refused: false,
-        mode: 'fallback',
+        mode: 'groq',
       },
     };
   };

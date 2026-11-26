@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDataStore, DataStoreError } from '../src/services/dataStore.js';
-import { createQaGraph } from '../src/services/qaGraph.js';
+import {
+  createQaGraph,
+  QaGraphError,
+  type LlmInvokeFn,
+} from '../src/services/qaGraph.js';
 import { createMockDriveFetch } from './helpers/mockDriveFetch.js';
 
 const setupCedarlineDriveStore = async () => {
@@ -98,10 +102,23 @@ const setupCedarlineDriveStore = async () => {
   });
 };
 
+const createPromptReflectingLlm = () =>
+  vi.fn<LlmInvokeFn>((messages) => {
+    const rawContent: unknown = messages[1].content;
+    const content = typeof rawContent === 'string' ? rawContent : '';
+    return Promise.resolve(`Grounded synthesis:\n${content}`);
+  });
+
 describe('qaGraph trusted Q&A pipeline', () => {
   it('1. selects Approved v3 onboarding checklist over v4 Draft and suppresses Draft', async () => {
     const dataStore = await setupCedarlineDriveStore();
-    const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
+    const llmInvoke = createPromptReflectingLlm();
+    const qaGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
+      llmInvoke,
+    });
 
     const result = await qaGraph.ask({
       userId: 'u-nadia',
@@ -109,16 +126,22 @@ describe('qaGraph trusted Q&A pipeline', () => {
     });
 
     expect(result.refused).toBe(false);
-    expect(result.mode).toBe('fallback');
+    expect(result.mode).toBe('groq');
     expect(result.answer).toContain('OPS-V3-2026');
     expect(result.answer).not.toContain('OPS-V4-DRAFT');
     expect(result.citations.map((c) => c.doc_id)).toEqual(['DOC-001']);
     expect(result.citations[0]?.status).toBe('Approved');
+    expect(llmInvoke).toHaveBeenCalledTimes(1);
   });
 
   it('2. resolves competing vendor onboarding forms via the Approved Finance memo', async () => {
     const dataStore = await setupCedarlineDriveStore();
-    const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
+    const qaGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
+      llmInvoke: createPromptReflectingLlm(),
+    });
 
     const result = await qaGraph.ask({
       userId: 'u-nadia',
@@ -126,14 +149,20 @@ describe('qaGraph trusted Q&A pipeline', () => {
     });
 
     expect(result.refused).toBe(false);
+    expect(result.mode).toBe('groq');
     expect(result.answer).toContain('VOF-2026-A');
     expect(result.citations.map((c) => c.doc_id)).toEqual(['DOC-005']);
     expect(result.citations[0]?.status).toBe('Approved');
   });
 
-  it('3. answers cleaning vendor switch from Reference meeting notes with status disclosure', async () => {
+  it('3. answers cleaning vendor switch from Reference meeting notes with status context', async () => {
     const dataStore = await setupCedarlineDriveStore();
-    const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
+    const qaGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
+      llmInvoke: createPromptReflectingLlm(),
+    });
 
     const result = await qaGraph.ask({
       userId: 'u-nadia',
@@ -141,8 +170,9 @@ describe('qaGraph trusted Q&A pipeline', () => {
     });
 
     expect(result.refused).toBe(false);
+    expect(result.mode).toBe('groq');
     expect(result.answer).toContain('BrightHaven Cleaning');
-    expect(result.answer).toContain('Reference');
+    expect(result.answer).toContain('status: Reference');
     expect(result.citations).toEqual([
       {
         doc_id: 'DOC-006',
@@ -161,8 +191,8 @@ describe('qaGraph trusted Q&A pipeline', () => {
     const llmInvoke = vi.fn(() => Promise.resolve('Vendor Z invoices are due Net 45.'));
     const qaGraph = createQaGraph({
       dataStore,
-      mistralApiKey: 'test-key',
-      mistralModel: 'mistral-small-latest',
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
       llmInvoke,
     });
 
@@ -183,7 +213,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
     });
 
     expect(priyaAllowed.refused).toBe(false);
-    expect(priyaAllowed.mode).toBe('mistral');
+    expect(priyaAllowed.mode).toBe('groq');
     expect(priyaAllowed.answer).toContain('Net 45');
     expect(priyaAllowed.citations.map((c) => c.doc_id)).toEqual(['DOC-007']);
     expect(llmInvoke).toHaveBeenCalledTimes(1);
@@ -208,7 +238,13 @@ describe('qaGraph trusted Q&A pipeline', () => {
 
   it('refuses unknown topics cleanly with zero citations and throws 404 for unknown user', async () => {
     const dataStore = await setupCedarlineDriveStore();
-    const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
+    const llmInvoke = createPromptReflectingLlm();
+    const qaGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
+      llmInvoke,
+    });
 
     const unknownTopic = await qaGraph.ask({
       userId: 'u-tariq',
@@ -219,6 +255,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
     expect(unknownTopic.mode).toBe('refusal');
     expect(unknownTopic.citations).toEqual([]);
     expect(unknownTopic.answer.toLowerCase()).toContain("i don't know");
+    expect(llmInvoke).not.toHaveBeenCalled();
 
     await expect(
       qaGraph.ask({
@@ -228,9 +265,14 @@ describe('qaGraph trusted Q&A pipeline', () => {
     ).rejects.toThrowError(DataStoreError);
   });
 
-  it('handles unindexed and blank-status docs safely under Ops fallback with Unknown disclosure', async () => {
+  it('handles unindexed and blank-status docs safely under Ops with Unknown status context', async () => {
     const dataStore = await setupCedarlineDriveStore();
-    const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
+    const qaGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
+      llmInvoke: createPromptReflectingLlm(),
+    });
 
     const opsUnindexed = await qaGraph.ask({
       userId: 'u-nadia',
@@ -238,8 +280,9 @@ describe('qaGraph trusted Q&A pipeline', () => {
     });
 
     expect(opsUnindexed.refused).toBe(false);
+    expect(opsUnindexed.mode).toBe('groq');
     expect(opsUnindexed.answer).toContain('72 hours');
-    expect(opsUnindexed.answer).toContain('Unknown');
+    expect(opsUnindexed.answer).toContain('status: Unknown');
     expect(opsUnindexed.citations[0]?.status).toBe('Unknown');
     expect(opsUnindexed.citations[0]?.access_group).toBe('Ops');
 
@@ -257,27 +300,101 @@ describe('qaGraph trusted Q&A pipeline', () => {
     });
 
     expect(blankStatusAnswer.refused).toBe(false);
+    expect(blankStatusAnswer.mode).toBe('groq');
     expect(blankStatusAnswer.answer).toContain('30 minutes');
-    expect(blankStatusAnswer.answer).toContain('Unknown');
+    expect(blankStatusAnswer.answer).toContain('status: Unknown');
     expect(blankStatusAnswer.citations[0]?.doc_id).toBe('DOC-008');
   });
 
-  it('strips citations when Mistral responds with an explicit refusal', async () => {
+  it('strips citations on refusal or empty Groq output, calls Groq OpenAI endpoint cleanly, and throws 503 when unconfigured', async () => {
     const dataStore = await setupCedarlineDriveStore();
-    const qaGraph = createQaGraph({
+    const refusingGraph = createQaGraph({
       dataStore,
-      mistralApiKey: 'test-key',
-      mistralModel: 'mistral-small-latest',
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
       llmInvoke: () => Promise.resolve("I don't know based on the provided sources."),
     });
 
-    const result = await qaGraph.ask({
+    const explicitRefusal = await refusingGraph.ask({
       userId: 'u-priya',
       question: 'What are the payment terms for Vendor Z?',
     });
 
-    expect(result.refused).toBe(true);
-    expect(result.mode).toBe('refusal');
-    expect(result.citations).toEqual([]);
+    expect(explicitRefusal.refused).toBe(true);
+    expect(explicitRefusal.mode).toBe('refusal');
+    expect(explicitRefusal.citations).toEqual([]);
+
+    const emptyLlmGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'test-key',
+      groqModel: 'openai/gpt-oss-120b',
+      llmInvoke: () => Promise.resolve('   '),
+    });
+
+    const emptyRefusal = await emptyLlmGraph.ask({
+      userId: 'u-priya',
+      question: 'What are the payment terms for Vendor Z?',
+    });
+
+    expect(emptyRefusal.refused).toBe(true);
+    expect(emptyRefusal.mode).toBe('refusal');
+    expect(emptyRefusal.citations).toEqual([]);
+
+    const groqFetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: 'Vendor Z invoices are paid on Net 45 payment terms.',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    const httpGroqGraph = createQaGraph({
+      dataStore,
+      groqApiKey: 'gsk_test_123',
+      groqModel: 'openai/gpt-oss-120b',
+      fetchFn: groqFetchMock,
+    });
+
+    const httpAnswer = await httpGroqGraph.ask({
+      userId: 'u-priya',
+      question: 'What are the payment terms for Vendor Z?',
+    });
+
+    expect(httpAnswer.refused).toBe(false);
+    expect(httpAnswer.mode).toBe('groq');
+    expect(httpAnswer.answer).toContain('Net 45');
+    expect(groqFetchMock).toHaveBeenCalledTimes(1);
+    const [requestUrl, requestInit] = groqFetchMock.mock.calls[0] ?? [];
+    const resolvedUrl =
+      typeof requestUrl === 'string'
+        ? requestUrl
+        : requestUrl instanceof URL
+          ? requestUrl.href
+          : requestUrl?.url;
+    expect(resolvedUrl).toBe('https://api.groq.com/openai/v1/chat/completions');
+    expect(requestInit?.method).toBe('POST');
+    expect(new Headers(requestInit?.headers).get('authorization')).toBe(
+      'Bearer gsk_test_123',
+    );
+
+    const unconfiguredGraph = createQaGraph({
+      dataStore,
+      groqModel: 'openai/gpt-oss-120b',
+    });
+
+    await expect(
+      unconfiguredGraph.ask({
+        userId: 'u-priya',
+        question: 'What are the payment terms for Vendor Z?',
+      }),
+    ).rejects.toThrowError(QaGraphError);
   });
 });
