@@ -4,23 +4,53 @@ import { fileURLToPath } from 'node:url';
 export interface AppConfig {
   port: number;
   host: string;
-  dataDir: string;
+  googleDriveFolderId?: string;
+  googleDriveApiKey?: string;
+  driveSyncTtlMs: number;
   mistralApiKey?: string;
   mistralModel: string;
 }
 
 const DEFAULT_MISTRAL_MODEL = 'mistral-small-latest';
+const DEFAULT_DRIVE_SYNC_TTL_MS = 60_000;
 
-const getDefaultDataDir = (): string => {
+export const getRepoRoot = (): string => {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(currentDir, '../../../data');
+  return path.resolve(currentDir, '../../..');
+};
+
+export const extractDriveFolderId = (
+  rawValue: string | undefined,
+): string | undefined => {
+  const trimmed = rawValue?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  // Support both bare folder IDs and pasted https://drive.google.com/drive/folders/<ID> URLs.
+  const folderUrlMatch = /\/folders\/([a-zA-Z0-9_-]+)/.exec(trimmed);
+  if (folderUrlMatch?.[1]) {
+    return folderUrlMatch[1];
+  }
+
+  return trimmed;
+};
+
+const parseDriveSyncTtlMs = (rawValue: string | undefined): number => {
+  const trimmed = rawValue?.trim();
+  if (!trimmed) {
+    return DEFAULT_DRIVE_SYNC_TTL_MS;
+  }
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_DRIVE_SYNC_TTL_MS;
 };
 
 export const loadConfig = (overrides: Partial<AppConfig> = {}): AppConfig => {
   const port = Number(process.env.PORT ?? 3001);
   const host = process.env.HOST ?? '127.0.0.1';
-  const rawDataDir = process.env.DATA_DIR?.trim();
-  const dataDir = rawDataDir ? path.resolve(rawDataDir) : getDefaultDataDir();
+  const googleDriveFolderId = extractDriveFolderId(process.env.GOOGLE_DRIVE_FOLDER_ID);
+  const googleDriveApiKey = process.env.GOOGLE_DRIVE_API_KEY?.trim();
+  const driveSyncTtlMs = parseDriveSyncTtlMs(process.env.DRIVE_SYNC_TTL_MS);
   const rawMistralApiKey = process.env.MISTRAL_API_KEY?.trim();
   const rawMistralModel = process.env.MISTRAL_MODEL?.trim();
   const mistralModel =
@@ -31,7 +61,9 @@ export const loadConfig = (overrides: Partial<AppConfig> = {}): AppConfig => {
   return {
     port: Number.isFinite(port) ? port : 3001,
     host,
-    dataDir,
+    ...(googleDriveFolderId ? { googleDriveFolderId } : {}),
+    ...(googleDriveApiKey ? { googleDriveApiKey } : {}),
+    driveSyncTtlMs,
     ...(rawMistralApiKey ? { mistralApiKey: rawMistralApiKey } : {}),
     mistralModel,
     ...overrides,

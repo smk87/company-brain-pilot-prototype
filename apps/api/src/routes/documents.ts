@@ -14,7 +14,7 @@ export const documentsRoutes: FastifyPluginCallback<DocumentsRoutesOptions> = (
 ) => {
   fastify.get<{ Querystring: { userId?: string } }>(
     '/api/documents',
-    (request, reply) => {
+    async (request, reply) => {
       const userId =
         typeof request.query.userId === 'string' ? request.query.userId.trim() : '';
       if (!userId) {
@@ -22,6 +22,7 @@ export const documentsRoutes: FastifyPluginCallback<DocumentsRoutesOptions> = (
       }
 
       try {
+        await dataStore.ensureFresh();
         const docs = dataStore.getAuthorizedDocumentsForUser(userId);
         return reply.send(docs);
       } catch (error) {

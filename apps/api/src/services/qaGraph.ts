@@ -104,8 +104,9 @@ export const createQaGraph = (deps: QaGraphDeps): QaGraphService => {
     deps.llmInvoke,
   );
 
-  // Stage 1: enforce user access control strictly before any ranking or AI call.
-  const filterAuthorizedDocs = (state: QaState): Partial<QaState> => {
+  // Stage 1: refresh cached Drive data if stale, then enforce user access control strictly.
+  const filterAuthorizedDocs = async (state: QaState): Promise<Partial<QaState>> => {
+    await deps.dataStore.ensureFresh();
     const authorizedDocs = deps.dataStore.getAuthorizedDocumentsForUser(state.userId);
     return { authorizedDocs };
   };

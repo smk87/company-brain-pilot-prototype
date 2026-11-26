@@ -5,12 +5,15 @@ import { loadConfig, type AppConfig } from './config.js';
 import { askRoutes } from './routes/ask.js';
 import { documentsRoutes } from './routes/documents.js';
 import { healthRoutes } from './routes/health.js';
+import { syncRoutes } from './routes/sync.js';
 import { usersRoutes } from './routes/users.js';
 import { createDataStore, type DataStore } from './services/dataStore.js';
 import { createQaGraph, type LlmInvokeFn } from './services/qaGraph.js';
 
 export interface BuildAppOptions {
   llmInvoke?: LlmInvokeFn;
+  fetchFn?: typeof fetch;
+  nowFn?: () => number;
 }
 
 export interface BuildAppResult {
@@ -24,7 +27,13 @@ export const buildApp = async (
   options: BuildAppOptions = {},
 ): Promise<BuildAppResult> => {
   const config = loadConfig(configOverrides);
-  const dataStore = await createDataStore(config.dataDir);
+  const dataStore = await createDataStore({
+    googleDriveFolderId: config.googleDriveFolderId,
+    googleDriveApiKey: config.googleDriveApiKey,
+    driveSyncTtlMs: config.driveSyncTtlMs,
+    fetchFn: options.fetchFn,
+    nowFn: options.nowFn,
+  });
   const qaGraph = createQaGraph({
     dataStore,
     mistralApiKey: config.mistralApiKey,
@@ -45,6 +54,7 @@ export const buildApp = async (
   await app.register(usersRoutes, { dataStore });
   await app.register(documentsRoutes, { dataStore });
   await app.register(askRoutes, { qaGraph });
+  await app.register(syncRoutes, { dataStore });
 
   return { app, config, dataStore };
 };

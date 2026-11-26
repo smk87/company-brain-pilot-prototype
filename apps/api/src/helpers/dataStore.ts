@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   DocumentRecord,
@@ -164,15 +163,3 @@ export const cloneUser = (user: UserProfile): UserProfile => ({
 export const cloneDocument = (doc: DocumentRecord): DocumentRecord => ({
   ...doc,
 });
-
-export const readOptionalFile = async (filePath: string): Promise<string | null> => {
-  try {
-    return await readFile(filePath, 'utf8');
-  } catch (err) {
-    const nodeErr = err as NodeJS.ErrnoException;
-    if (nodeErr.code === 'ENOENT') {
-      return null;
-    }
-    throw err;
-  }
-};

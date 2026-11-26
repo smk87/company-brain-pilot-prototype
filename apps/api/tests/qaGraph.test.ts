@@ -1,38 +1,18 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createDataStore, DataStoreError } from '../src/services/dataStore.js';
 import { createQaGraph } from '../src/services/qaGraph.js';
+import { createMockDriveFetch } from './helpers/mockDriveFetch.js';
 
-const tempDirs: string[] = [];
-
-const createTempDataDir = async (): Promise<string> => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'company-brain-qagraph-'));
-  tempDirs.push(dir);
-  return dir;
-};
-
-const setupCedarlineFixture = async (): Promise<string> => {
-  const dir = await createTempDataDir();
-  const docsDir = path.join(dir, 'documents');
-  await mkdir(docsDir, { recursive: true });
-
-  await writeFile(
-    path.join(dir, 'users.csv'),
-    [
+const setupCedarlineDriveStore = async () => {
+  const mockDrive = createMockDriveFetch({
+    usersCsv: [
       'user_id,name,title,role,email,access_groups',
       'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
       'u-priya,Priya Nair,Finance Coordinator,Member,priya@cedarline.test,Everyone; Finance',
       'u-tariq,Tariq Haddad,Head of Operations,Admin,tariq@cedarline.test,Everyone; Ops; Finance',
     ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(dir, 'manifest.csv'),
-    [
+    manifestCsv: [
       'doc_id,file_name,title,owner,status,last_modified,last_reviewed,access_group',
       'DOC-001,Ops_Checklist_v3.md,Operations Onboarding Checklist v3,Nadia Rahman,Approved,2026-01-10,2026-02-01,Ops',
       'DOC-002,Ops_Checklist_v4_DRAFT.md,Operations Onboarding Checklist v4,Nadia Rahman,Draft,2026-03-01,,Ops',
@@ -43,103 +23,84 @@ const setupCedarlineFixture = async (): Promise<string> => {
       'DOC-007,Vendor_Z_Payment_Terms.md,Vendor Z Payment Terms Agreement,Priya Nair,Approved,2026-02-12,2026-02-15,Finance',
       'DOC-008,Blank_Status_Runbook.md,Emergency HVAC Escalation Runbook,Nadia Rahman,,2026-01-05,,Ops',
     ].join('\n'),
-    'utf8',
-  );
+    docs: [
+      {
+        name: 'Ops_Checklist_v3.md',
+        content: [
+          '# Operations Onboarding Checklist v3',
+          'All new operations staff must complete keys audit, inspections training, and vendor log setup.',
+          'Use step code OPS-V3-2026 during property handoff.',
+        ].join('\n'),
+      },
+      {
+        name: 'Ops_Checklist_v4_DRAFT.md',
+        content: [
+          '# Operations Onboarding Checklist v4 (Draft)',
+          'Proposed v4 draft workflow with unapproved step code OPS-V4-DRAFT.',
+        ].join('\n'),
+      },
+      {
+        name: 'Vendor_Onboarding_Form_Legacy.md',
+        content: [
+          '# Vendor Onboarding Form Legacy',
+          'Use Legacy Form VOF-2024 for all vendor registrations.',
+        ].join('\n'),
+      },
+      {
+        name: 'Vendor_Onboarding_Form_New_DRAFT.md',
+        content: [
+          '# Vendor Onboarding Form Beta',
+          'Draft form VOF-BETA still under review.',
+        ].join('\n'),
+      },
+      {
+        name: 'Finance_Memo_Vendor_Onboarding.md',
+        content: [
+          '# Finance Memo on Vendor Onboarding Form Selection',
+          'Effective immediately, all teams must use the Standardized Vendor Onboarding Form (Form VOF-2026-A) and discontinue VOF-2024 and VOF-BETA.',
+        ].join('\n'),
+      },
+      {
+        name: 'Ops_Weekly_Notes.md',
+        content: [
+          '# Weekly Ops Meeting Notes - Cleaning Vendor Switch',
+          'Operations agreed to switch building cleaning vendors from SparkleCo to BrightHaven Cleaning starting March 1.',
+        ].join('\n'),
+      },
+      {
+        name: 'Vendor_Z_Payment_Terms.md',
+        content: [
+          '# Vendor Z Payment Terms Agreement',
+          'Vendor Z invoices are paid on Net 45 payment terms after Finance approval.',
+        ].join('\n'),
+      },
+      {
+        name: 'Blank_Status_Runbook.md',
+        content: [
+          '# Emergency HVAC Escalation Runbook',
+          'Escalate after-hours chiller failures to the on-call mechanical contractor within 30 minutes.',
+        ].join('\n'),
+      },
+      {
+        name: 'Unindexed_Parking_Guidelines.md',
+        content: [
+          '# Tenant Garage Permit Notes',
+          'Temporary loading dock permits expire after 72 hours and must be logged at the concierge desk.',
+        ].join('\n'),
+      },
+    ],
+  });
 
-  await writeFile(
-    path.join(docsDir, 'Ops_Checklist_v3.md'),
-    [
-      '# Operations Onboarding Checklist v3',
-      'All new operations staff must complete keys audit, inspections training, and vendor log setup.',
-      'Use step code OPS-V3-2026 during property handoff.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Ops_Checklist_v4_DRAFT.md'),
-    [
-      '# Operations Onboarding Checklist v4 (Draft)',
-      'Proposed v4 draft workflow with unapproved step code OPS-V4-DRAFT.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Vendor_Onboarding_Form_Legacy.md'),
-    [
-      '# Vendor Onboarding Form Legacy',
-      'Use Legacy Form VOF-2024 for all vendor registrations.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Vendor_Onboarding_Form_New_DRAFT.md'),
-    ['# Vendor Onboarding Form Beta', 'Draft form VOF-BETA still under review.'].join(
-      '\n',
-    ),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Finance_Memo_Vendor_Onboarding.md'),
-    [
-      '# Finance Memo on Vendor Onboarding Form Selection',
-      'Effective immediately, all teams must use the Standardized Vendor Onboarding Form (Form VOF-2026-A) and discontinue VOF-2024 and VOF-BETA.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Ops_Weekly_Notes.md'),
-    [
-      '# Weekly Ops Meeting Notes - Cleaning Vendor Switch',
-      'Operations agreed to switch building cleaning vendors from SparkleCo to BrightHaven Cleaning starting March 1.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Vendor_Z_Payment_Terms.md'),
-    [
-      '# Vendor Z Payment Terms Agreement',
-      'Vendor Z invoices are paid on Net 45 payment terms after Finance approval.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Blank_Status_Runbook.md'),
-    [
-      '# Emergency HVAC Escalation Runbook',
-      'Escalate after-hours chiller failures to the on-call mechanical contractor within 30 minutes.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await writeFile(
-    path.join(docsDir, 'Unindexed_Parking_Guidelines.md'),
-    [
-      '# Tenant Garage Permit Notes',
-      'Temporary loading dock permits expire after 72 hours and must be logged at the concierge desk.',
-    ].join('\n'),
-    'utf8',
-  );
-
-  return dir;
+  return createDataStore({
+    googleDriveFolderId: 'drive-root-123',
+    googleDriveApiKey: 'test-api-key',
+    fetchFn: mockDrive.fetchFn,
+  });
 };
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
 
 describe('qaGraph trusted Q&A pipeline', () => {
   it('1. selects Approved v3 onboarding checklist over v4 Draft and suppresses Draft', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
 
     const result = await qaGraph.ask({
@@ -156,8 +117,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
   });
 
   it('2. resolves competing vendor onboarding forms via the Approved Finance memo', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
 
     const result = await qaGraph.ask({
@@ -172,8 +132,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
   });
 
   it('3. answers cleaning vendor switch from Reference meeting notes with status disclosure', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
 
     const result = await qaGraph.ask({
@@ -198,8 +157,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
   });
 
   it('4-6. denies Vendor Z payment terms to Ops, allows Priya with Finance, and denies immediately after removal', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const llmInvoke = vi.fn(() => Promise.resolve('Vendor Z invoices are due Net 45.'));
     const qaGraph = createQaGraph({
       dataStore,
@@ -208,7 +166,6 @@ describe('qaGraph trusted Q&A pipeline', () => {
       llmInvoke,
     });
 
-    // Scenario 4: Operations member (no Finance access) is refused pre-AI.
     const opsResult = await qaGraph.ask({
       userId: 'u-nadia',
       question: 'What are the payment terms for Vendor Z?',
@@ -220,7 +177,6 @@ describe('qaGraph trusted Q&A pipeline', () => {
     expect(opsResult.answer.toLowerCase()).toContain("i don't know");
     expect(llmInvoke).not.toHaveBeenCalled();
 
-    // Scenario 5: Priya has Finance access and receives grounded answer + citation.
     const priyaAllowed = await qaGraph.ask({
       userId: 'u-priya',
       question: 'What are the payment terms for Vendor Z?',
@@ -232,7 +188,6 @@ describe('qaGraph trusted Q&A pipeline', () => {
     expect(priyaAllowed.citations.map((c) => c.doc_id)).toEqual(['DOC-007']);
     expect(llmInvoke).toHaveBeenCalledTimes(1);
 
-    // Scenario 6: Admin Tariq removes Finance from Priya -> immediate refusal on next ask.
     dataStore.updateUserAccessGroups({
       actorUserId: 'u-tariq',
       targetUserId: 'u-priya',
@@ -252,8 +207,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
   });
 
   it('refuses unknown topics cleanly with zero citations and throws 404 for unknown user', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
 
     const unknownTopic = await qaGraph.ask({
@@ -275,11 +229,9 @@ describe('qaGraph trusted Q&A pipeline', () => {
   });
 
   it('handles unindexed and blank-status docs safely under Ops fallback with Unknown disclosure', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const qaGraph = createQaGraph({ dataStore, mistralModel: 'mistral-small-latest' });
 
-    // Unindexed .md defaults to Ops + Unknown: accessible to Nadia (Ops), hidden from Priya (Finance).
     const opsUnindexed = await qaGraph.ask({
       userId: 'u-nadia',
       question: 'How long do temporary loading dock garage permits last?',
@@ -299,7 +251,6 @@ describe('qaGraph trusted Q&A pipeline', () => {
     expect(priyaBlocked.refused).toBe(true);
     expect(priyaBlocked.citations).toEqual([]);
 
-    // Blank status in manifest normalizes to Unknown and discloses status caveat.
     const blankStatusAnswer = await qaGraph.ask({
       userId: 'u-nadia',
       question: 'How do we escalate emergency HVAC chiller failures?',
@@ -312,8 +263,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
   });
 
   it('strips citations when Mistral responds with an explicit refusal', async () => {
-    const dir = await setupCedarlineFixture();
-    const dataStore = await createDataStore(dir);
+    const dataStore = await setupCedarlineDriveStore();
     const qaGraph = createQaGraph({
       dataStore,
       mistralApiKey: 'test-key',

@@ -13,12 +13,15 @@ export const usersRoutes: FastifyPluginCallback<UsersRoutesOptions> = (
   { dataStore },
   done,
 ) => {
-  fastify.get<{ Reply: UserProfile[] }>('/api/users', () => dataStore.getUsers());
+  fastify.get<{ Reply: UserProfile[] }>('/api/users', async () => {
+    await dataStore.ensureFresh();
+    return dataStore.getUsers();
+  });
 
   fastify.patch<{
     Params: { userId: string };
     Body: Partial<UpdateUserAccessGroupsRequest>;
-  }>('/api/users/:userId/access-groups', (request, reply) => {
+  }>('/api/users/:userId/access-groups', async (request, reply) => {
     const body = request.body;
     const actorUserId =
       typeof body.actorUserId === 'string' ? body.actorUserId.trim() : '';
@@ -35,6 +38,7 @@ export const usersRoutes: FastifyPluginCallback<UsersRoutesOptions> = (
     }
 
     try {
+      await dataStore.ensureFresh();
       const updated = dataStore.updateUserAccessGroups({
         actorUserId,
         targetUserId: request.params.userId,

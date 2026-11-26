@@ -24,7 +24,12 @@ export default defineConfig([
       globals: globals.node,
       parserOptions: {
         projectService: {
-          allowDefaultProject: ['eslint.config.mjs', 'vitest.config.ts', 'tests/*.ts'],
+          allowDefaultProject: [
+            'eslint.config.mjs',
+            'vitest.config.ts',
+            'tests/*.ts',
+            'tests/helpers/*.ts',
+          ],
           defaultProject: './tsconfig.test.json',
         },
         tsconfigRootDir: path.dirname(fileURLToPath(import.meta.url)),
