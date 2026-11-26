@@ -1,0 +1,38 @@
+{
+  "name": "company-brain-pilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cedarline Property Management Company Brain Pilot (React 19 + Fastify 5)",
+  "packageManager": "yarn@1.22.22",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"yarn dev:api\" \"yarn dev:web\"",
+    "dev:api": "yarn workspace @company-brain/api dev",
+    "dev:web": "yarn workspace @company-brain/web dev",
+    "build": "yarn workspace @company-brain/shared build && yarn workspace @company-brain/api build && yarn workspace @company-brain/web build",
+    "typecheck": "yarn workspace @company-brain/shared typecheck && yarn workspace @company-brain/api typecheck && yarn workspace @company-brain/web typecheck",
+    "format": "prettier --write README.md package.json tsconfig.base.json && yarn workspace @company-brain/shared format && yarn workspace @company-brain/api format && yarn workspace @company-brain/web format",
+    "format:check": "prettier --check README.md package.json tsconfig.base.json && yarn workspace @company-brain/shared format:check && yarn workspace @company-brain/api format:check && yarn workspace @company-brain/web format:check",
+    "lint": "yarn workspace @company-brain/shared lint && yarn workspace @company-brain/api lint && yarn workspace @company-brain/web lint",
+    "lint:fix": "yarn format && yarn workspace @company-brain/shared lint:fix && yarn workspace @company-brain/api lint:fix && yarn workspace @company-brain/web lint:fix",
+    "test": "yarn workspace @company-brain/api test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "concurrently": "^10.0.7",
+    "eslint": "^10.15.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-import-resolver-typescript": "^4.4.5",
+    "eslint-plugin-import-x": "^4.18.1",
+    "globals": "^17.14.0",
+    "prettier": "^3.10.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
