@@ -29,12 +29,6 @@ export class DataStoreError extends Error {
   }
 }
 
-export interface UpdateAccessGroupsInput {
-  actorUserId: string;
-  targetUserId: string;
-  accessGroups: string[];
-}
-
 export interface DataStoreOptions {
   googleDriveFolderId?: string;
   googleDriveApiKey?: string;
@@ -44,6 +38,10 @@ export interface DataStoreOptions {
 }
 
 const DEFAULT_DRIVE_SYNC_TTL_MS = 60_000;
+
+const resolveDriveFileUrl = (entry: DriveFileEntry): string =>
+  entry.webViewLink?.trim() ??
+  `https://drive.google.com/file/d/${encodeURIComponent(entry.id)}/view`;
 
 const findNamedFile = (
   entries: DriveFileEntry[],
@@ -104,23 +102,24 @@ export class DataStore {
   private readonly folderId: string | undefined;
   private readonly apiKey: string | undefined;
   private readonly syncTtlMs: number;
-  private readonly fetchFn: typeof fetch;
+  private readonly fetchFn: typeof fetch | undefined;
   private readonly nowFn: () => number;
 
   private users: UserProfile[] = [];
   private documents: DocumentRecord[] = [];
-  private warnings: string[] = [];
-  private readonly adminGroupOverrides = new Map<string, string[]>();
+  private userWarnings: string[] = [];
+  private corpusWarnings: string[] = [];
   private lastSyncedAtMs: number | null = null;
   private lastSyncedAtIso: string | null = null;
   private lastSyncError: string | undefined;
   private inFlightSync: Promise<SyncResponse> | null = null;
+  private inFlightUsersRefresh: Promise<void> | null = null;
 
   constructor(options: DataStoreOptions = {}) {
     this.folderId = options.googleDriveFolderId?.trim() ?? undefined;
     this.apiKey = options.googleDriveApiKey?.trim() ?? undefined;
     this.syncTtlMs = options.driveSyncTtlMs ?? DEFAULT_DRIVE_SYNC_TTL_MS;
-    this.fetchFn = options.fetchFn ?? fetch;
+    this.fetchFn = options.fetchFn;
     this.nowFn = options.nowFn ?? Date.now;
   }
 
@@ -136,12 +135,13 @@ export class DataStore {
     return this.executeSync(true);
   }
 
-  async ensureFresh(): Promise<void> {
+  async ensureFresh(): Promise<boolean> {
     if (!this.isConfigured) {
       if (this.lastSyncedAtMs === null) {
         await this.executeSync(false);
+        return true;
       }
-      return;
+      return false;
     }
 
     const neverSynced = this.lastSyncedAtMs === null;
@@ -152,7 +152,19 @@ export class DataStore {
 
     if (neverSynced || ttlExpired) {
       await this.executeSync(false);
+      return true;
     }
+
+    return false;
+  }
+
+  async refreshUsers(): Promise<void> {
+    const synced = await this.ensureFresh();
+    if (!this.isConfigured || synced) {
+      return;
+    }
+
+    await this.executeUsersRefresh();
   }
 
   getSyncStatus(): SyncResponse {
@@ -164,6 +176,74 @@ export class DataStore {
       warnings: this.getWarnings(),
       ...(this.lastSyncError ? { error: this.lastSyncError } : {}),
     };
+  }
+
+  private async executeUsersRefresh(): Promise<void> {
+    if (this.inFlightSync) {
+      await this.inFlightSync;
+      return;
+    }
+
+    if (this.inFlightUsersRefresh) {
+      return this.inFlightUsersRefresh;
+    }
+
+    const refreshPromise = this.performUsersRefresh().finally(() => {
+      this.inFlightUsersRefresh = null;
+    });
+    this.inFlightUsersRefresh = refreshPromise;
+    return refreshPromise;
+  }
+
+  private async performUsersRefresh(): Promise<void> {
+    if (!this.folderId || !this.apiKey) {
+      return;
+    }
+
+    const client = createDriveClient(this.apiKey, this.fetchFn);
+
+    try {
+      const rootEntries = await client.listFolderFiles(this.folderId);
+      const usersEntry = findNamedFile(rootEntries, 'users.csv', 'users');
+      const usersCsv = usersEntry ? await client.readFileText(usersEntry) : null;
+      const nextUserWarnings: string[] = [];
+      this.users = this.parseUsersCsv(usersCsv, nextUserWarnings);
+      this.userWarnings = nextUserWarnings;
+      this.lastSyncError = undefined;
+    } catch (error) {
+      this.lastSyncError =
+        error instanceof Error ? error.message : 'Unknown Google Drive error';
+    }
+  }
+
+  private parseUsersCsv(usersCsv: string | null, userWarnings: string[]): UserProfile[] {
+    const users: UserProfile[] = [];
+
+    if (usersCsv !== null) {
+      const userRows = parseCsvRecords(usersCsv);
+      for (const row of userRows) {
+        const userId = row.user_id ?? '';
+        if (!userId) {
+          userWarnings.push('Skipped row in users.csv with missing user_id.');
+          continue;
+        }
+
+        users.push({
+          user_id: userId,
+          name: nonEmptyOr(row.name, userId),
+          title: nonEmptyOr(row.title, ''),
+          role: normalizeRole(row.role),
+          email: nonEmptyOr(row.email, ''),
+          access_groups: normalizeAccessGroups((row.access_groups ?? '').split(';')),
+        });
+      }
+    } else if (this.folderId) {
+      userWarnings.push(
+        `users.csv not found in Google Drive folder "${this.folderId}"; loaded 0 users.`,
+      );
+    }
+
+    return users;
   }
 
   private async executeSync(throwOnError: boolean): Promise<SyncResponse> {
@@ -185,9 +265,10 @@ export class DataStore {
     if (!this.folderId || !this.apiKey) {
       this.users = [];
       this.documents = [];
-      this.warnings = [
+      this.userWarnings = [
         'Google Drive is not configured: set GOOGLE_DRIVE_FOLDER_ID and GOOGLE_DRIVE_API_KEY.',
       ];
+      this.corpusWarnings = [];
       this.lastSyncedAtMs = syncTimestampMs;
       this.lastSyncedAtIso = syncTimestampIso;
       this.lastSyncError = undefined;
@@ -197,9 +278,9 @@ export class DataStore {
     const client = createDriveClient(this.apiKey, this.fetchFn);
 
     try {
-      const loadedUsers: UserProfile[] = [];
       const loadedDocuments: DocumentRecord[] = [];
-      const loadWarnings: string[] = [];
+      const userLoadWarnings: string[] = [];
+      const corpusLoadWarnings: string[] = [];
 
       const rootEntries = await client.listFolderFiles(this.folderId);
       const usersEntry = findNamedFile(rootEntries, 'users.csv', 'users');
@@ -218,34 +299,10 @@ export class DataStore {
           : Promise.resolve<DriveFileEntry[]>([]),
       ]);
 
-      if (usersCsv !== null) {
-        const userRows = parseCsvRecords(usersCsv);
-        for (const row of userRows) {
-          const userId = row.user_id ?? '';
-          if (!userId) {
-            loadWarnings.push('Skipped row in users.csv with missing user_id.');
-            continue;
-          }
-
-          const rawGroups = (row.access_groups ?? '').split(';');
-          const override = this.adminGroupOverrides.get(userId);
-          loadedUsers.push({
-            user_id: userId,
-            name: nonEmptyOr(row.name, userId),
-            title: nonEmptyOr(row.title, ''),
-            role: normalizeRole(row.role),
-            email: nonEmptyOr(row.email, ''),
-            access_groups: override ? [...override] : normalizeAccessGroups(rawGroups),
-          });
-        }
-      } else {
-        loadWarnings.push(
-          `users.csv not found in Google Drive folder "${this.folderId}"; loaded 0 users.`,
-        );
-      }
+      const parsedUsers = this.parseUsersCsv(usersCsv, userLoadWarnings);
 
       if (!docsFolderEntry) {
-        loadWarnings.push(
+        corpusLoadWarnings.push(
           `documents subfolder not found in Google Drive folder "${this.folderId}".`,
         );
       }
@@ -264,7 +321,7 @@ export class DataStore {
           const rawFileName = row.file_name ?? '';
           const fileName = path.basename(rawFileName);
           if (!fileName) {
-            loadWarnings.push(
+            corpusLoadWarnings.push(
               `Skipped row in manifest.csv (${nonEmptyOr(row.doc_id, 'no doc_id')}) with blank file_name.`,
             );
             continue;
@@ -272,7 +329,7 @@ export class DataStore {
 
           const matchingEntry = findDocumentEntry(documentEntries, fileName);
           if (!matchingEntry) {
-            loadWarnings.push(
+            corpusLoadWarnings.push(
               `Missing document file "${fileName}" referenced in manifest.csv; skipped.`,
             );
             continue;
@@ -289,12 +346,12 @@ export class DataStore {
           })),
         );
 
-        for (const { row, fileName, content } of downloadedContents) {
-          const status = normalizeStatus(row.status, fileName, loadWarnings);
+        for (const { row, fileName, entry, content } of downloadedContents) {
+          const status = normalizeStatus(row.status, fileName, corpusLoadWarnings);
           const rawAccessGroup = (row.access_group ?? '').trim();
           const accessGroup = rawAccessGroup || 'Ops';
           if (!rawAccessGroup) {
-            loadWarnings.push(
+            corpusLoadWarnings.push(
               `Blank access_group in manifest.csv for "${fileName}"; defaulted to "Ops".`,
             );
           }
@@ -309,6 +366,7 @@ export class DataStore {
           loadedDocuments.push({
             doc_id: docId,
             file_name: fileName,
+            drive_url: resolveDriveFileUrl(entry),
             title,
             owner,
             status,
@@ -320,7 +378,7 @@ export class DataStore {
           });
         }
       } else {
-        loadWarnings.push(
+        corpusLoadWarnings.push(
           `manifest.csv not found in Google Drive folder "${this.folderId}"; checking documents folder for unindexed files.`,
         );
       }
@@ -342,13 +400,14 @@ export class DataStore {
           : `${entry.name}.md`;
         const stem = path.basename(normalizedFileName, path.extname(normalizedFileName));
 
-        loadWarnings.push(
+        corpusLoadWarnings.push(
           `Unindexed Markdown file "${normalizedFileName}" ingested with status "Unknown" and access_group "Ops".`,
         );
 
         loadedDocuments.push({
           doc_id: `UNINDEXED-${stem}`,
           file_name: normalizedFileName,
+          drive_url: resolveDriveFileUrl(entry),
           title: deriveTitleFromMarkdownOrFile(content, normalizedFileName),
           owner: 'Unknown',
           status: 'Unknown',
@@ -360,9 +419,10 @@ export class DataStore {
         });
       }
 
-      this.users = loadedUsers;
+      this.users = parsedUsers;
+      this.userWarnings = userLoadWarnings;
       this.documents = loadedDocuments;
-      this.warnings = loadWarnings;
+      this.corpusWarnings = corpusLoadWarnings;
       this.lastSyncedAtMs = syncTimestampMs;
       this.lastSyncedAtIso = syncTimestampIso;
       this.lastSyncError = undefined;
@@ -372,9 +432,6 @@ export class DataStore {
         error instanceof Error ? error.message : 'Unknown Google Drive error';
       this.lastSyncError = message;
       this.lastSyncedAtMs = syncTimestampMs;
-      if (!this.warnings.includes(`Google Drive sync failed: ${message}`)) {
-        this.warnings = [...this.warnings, `Google Drive sync failed: ${message}`];
-      }
 
       if (throwOnError) {
         throw new DataStoreError(`Google Drive sync failed: ${message}`, 502);
@@ -412,32 +469,11 @@ export class DataStore {
       .map(cloneDocument);
   }
 
-  updateUserAccessGroups(input: UpdateAccessGroupsInput): UserProfile {
-    const actor = this.users.find((user) => user.user_id === input.actorUserId);
-    if (!actor) {
-      throw new DataStoreError(`Actor user "${input.actorUserId}" not found.`, 404);
-    }
-
-    if (actor.role !== 'Admin') {
-      throw new DataStoreError(
-        `User "${actor.name}" does not have Admin permissions to update access groups.`,
-        403,
-      );
-    }
-
-    const target = this.users.find((user) => user.user_id === input.targetUserId);
-    if (!target) {
-      throw new DataStoreError(`Target user "${input.targetUserId}" not found.`, 404);
-    }
-
-    const normalized = normalizeAccessGroups(input.accessGroups);
-    target.access_groups = normalized;
-    this.adminGroupOverrides.set(target.user_id, [...normalized]);
-    return cloneUser(target);
-  }
-
   getWarnings(): string[] {
-    return [...this.warnings];
+    const syncErrorWarning = this.lastSyncError
+      ? [`Google Drive sync failed: ${this.lastSyncError}`]
+      : [];
+    return [...this.userWarnings, ...this.corpusWarnings, ...syncErrorWarning];
   }
 }
 

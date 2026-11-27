@@ -9,6 +9,7 @@ export interface MockDriveDoc {
   content: string;
   mimeType?: string;
   modifiedTime?: string;
+  webViewLink?: string;
 }
 
 export interface MockDriveDataset {
@@ -99,6 +100,7 @@ export const createMockDriveFetch = (initial: MockDriveDataset = {}): MockDriveH
             name: doc.name,
             mimeType: doc.mimeType ?? 'text/markdown',
             ...(doc.modifiedTime ? { modifiedTime: doc.modifiedTime } : {}),
+            ...(doc.webViewLink ? { webViewLink: doc.webViewLink } : {}),
           });
         });
       }

@@ -13,9 +13,7 @@ import {
   fetchSyncStatus,
   fetchUsers,
   triggerDriveSync,
-  updateUserAccessGroups,
 } from './api.js';
-import { AdminAccessPanel } from './components/AdminAccessPanel.js';
 import { AnswerSection } from './components/AnswerSection.js';
 import { QuestionPanel } from './components/QuestionPanel.js';
 import { UserSwitcher } from './components/UserSwitcher.js';
@@ -45,10 +43,6 @@ const App = () => {
   const [isAsking, setIsAsking] = useState<boolean>(false);
   const [askResponse, setAskResponse] = useState<AskResponse | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
-
-  const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
-  const [adminStatusMessage, setAdminStatusMessage] = useState<string | null>(null);
-  const [adminErrorMessage, setAdminErrorMessage] = useState<string | null>(null);
 
   const activeUser =
     users.find((user) => user.user_id === activeUserId) ?? users[0] ?? null;
@@ -117,8 +111,13 @@ const App = () => {
     setActiveUserId(userId);
     setAskResponse(null);
     setAskError(null);
-    setAdminStatusMessage(null);
-    setAdminErrorMessage(null);
+    void fetchUsers()
+      .then((refreshedUsers) => {
+        setUsers(refreshedUsers);
+      })
+      .catch(() => {
+        // Keep current cached users list if background refresh fails.
+      });
   };
 
   const handleSyncDrive = async () => {
@@ -156,6 +155,13 @@ const App = () => {
         question: question.trim(),
       });
       setAskResponse(response);
+      void fetchUsers()
+        .then((refreshedUsers) => {
+          setUsers(refreshedUsers);
+        })
+        .catch(() => {
+          // Ignore background user refresh failure after answer succeeds.
+        });
     } catch (error) {
       setAskResponse(null);
       setAskError(
@@ -163,39 +169,6 @@ const App = () => {
       );
     } finally {
       setIsAsking(false);
-    }
-  };
-
-  const handleToggleGroup = async (targetUser: UserProfile, group: string) => {
-    if (activeUser?.role !== 'Admin') {
-      return;
-    }
-
-    const hasGroup = targetUser.access_groups.includes(group);
-    const nextGroups = hasGroup
-      ? targetUser.access_groups.filter((existing) => existing !== group)
-      : [...targetUser.access_groups, group];
-
-    setUpdatingUserId(targetUser.user_id);
-    setAdminStatusMessage(null);
-    setAdminErrorMessage(null);
-
-    try {
-      await updateUserAccessGroups(targetUser.user_id, {
-        actorUserId: activeUser.user_id,
-        accessGroups: nextGroups,
-      });
-      const refreshedUsers = await fetchUsers();
-      setUsers(refreshedUsers);
-      setAdminStatusMessage(
-        `${hasGroup ? 'Removed' : 'Granted'} "${group}" ${hasGroup ? 'from' : 'to'} ${targetUser.name}.`,
-      );
-    } catch (error) {
-      setAdminErrorMessage(
-        error instanceof Error ? error.message : 'Failed to update access groups.',
-      );
-    } finally {
-      setUpdatingUserId(null);
     }
   };
 
@@ -249,12 +222,6 @@ const App = () => {
         </div>
       ) : null}
 
-      {syncError ? (
-        <div className="sync-banner sync-banner-error" role="alert">
-          Google Drive sync error: {syncError}
-        </div>
-      ) : null}
-
       <div className="stack">
         <UserSwitcher
           users={users}
@@ -274,19 +241,6 @@ const App = () => {
         />
 
         <AnswerSection response={askResponse} errorMessage={askError} />
-
-        {activeUser?.role === 'Admin' ? (
-          <AdminAccessPanel
-            actorUser={activeUser}
-            users={users}
-            updatingUserId={updatingUserId}
-            statusMessage={adminStatusMessage}
-            errorMessage={adminErrorMessage}
-            onToggleGroup={(targetUser, group) => {
-              void handleToggleGroup(targetUser, group);
-            }}
-          />
-        ) : null}
       </div>
     </main>
   );

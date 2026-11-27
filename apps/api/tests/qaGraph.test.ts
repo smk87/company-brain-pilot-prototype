@@ -8,7 +8,7 @@ import {
 } from '../src/services/qaGraph.js';
 import { createMockDriveFetch } from './helpers/mockDriveFetch.js';
 
-const setupCedarlineDriveStore = async () => {
+const setupCedarlineDriveFixture = async () => {
   const mockDrive = createMockDriveFetch({
     usersCsv: [
       'user_id,name,title,role,email,access_groups',
@@ -95,11 +95,18 @@ const setupCedarlineDriveStore = async () => {
     ],
   });
 
-  return createDataStore({
+  const dataStore = await createDataStore({
     googleDriveFolderId: 'drive-root-123',
     googleDriveApiKey: 'test-api-key',
     fetchFn: mockDrive.fetchFn,
   });
+
+  return { dataStore, mockDrive };
+};
+
+const setupCedarlineDriveStore = async () => {
+  const { dataStore } = await setupCedarlineDriveFixture();
+  return dataStore;
 };
 
 const createPromptReflectingLlm = () =>
@@ -177,6 +184,7 @@ describe('qaGraph trusted Q&A pipeline', () => {
       {
         doc_id: 'DOC-006',
         file_name: 'Ops_Weekly_Notes.md',
+        drive_url: 'https://drive.google.com/file/d/doc-file-6/view',
         title: 'Weekly Ops Meeting Notes - Cleaning Vendor Switch',
         status: 'Reference',
         owner: 'Tariq Haddad',
@@ -186,8 +194,8 @@ describe('qaGraph trusted Q&A pipeline', () => {
     ]);
   });
 
-  it('4-6. denies Vendor Z payment terms to Ops, allows Priya with Finance, and denies immediately after removal', async () => {
-    const dataStore = await setupCedarlineDriveStore();
+  it('4-6. denies Vendor Z payment terms to Ops, allows Priya with Finance, and denies immediately after removal in users.csv', async () => {
+    const { dataStore, mockDrive } = await setupCedarlineDriveFixture();
     const llmInvoke = vi.fn(() => Promise.resolve('Vendor Z invoices are due Net 45.'));
     const qaGraph = createQaGraph({
       dataStore,
@@ -218,11 +226,12 @@ describe('qaGraph trusted Q&A pipeline', () => {
     expect(priyaAllowed.citations.map((c) => c.doc_id)).toEqual(['DOC-007']);
     expect(llmInvoke).toHaveBeenCalledTimes(1);
 
-    dataStore.updateUserAccessGroups({
-      actorUserId: 'u-tariq',
-      targetUserId: 'u-priya',
-      accessGroups: ['Everyone'],
-    });
+    mockDrive.dataset.usersCsv = [
+      'user_id,name,title,role,email,access_groups',
+      'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
+      'u-priya,Priya Nair,Finance Coordinator,Member,priya@cedarline.test,Everyone',
+      'u-tariq,Tariq Haddad,Head of Operations,Admin,tariq@cedarline.test,Everyone; Ops; Finance',
+    ].join('\n');
 
     const priyaRevoked = await qaGraph.ask({
       userId: 'u-priya',

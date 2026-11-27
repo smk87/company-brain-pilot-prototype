@@ -133,12 +133,14 @@ describe('API routes', () => {
     }
   });
 
-  it('PATCH /api/users/:userId/access-groups enforces Admin role and takes immediate effect on POST /api/ask', async () => {
-    const { start } = buildFixtureApp();
+  it('POST /api/ask reads latest users.csv from Google Drive immediately within TTL', async () => {
+    let clock = 1_000;
+    const { mockDrive, start } = buildFixtureApp(() => clock);
     const { app } = await start();
 
     try {
-      const allowedAsk = await app.inject({
+      clock += 1_000; // Still well within 60_000ms TTL.
+      const beforeEdit = await app.inject({
         method: 'POST',
         url: '/api/ask',
         payload: {
@@ -146,43 +148,22 @@ describe('API routes', () => {
           question: 'What are the payment terms for Vendor Z?',
         },
       });
-      expect(allowedAsk.statusCode).toBe(200);
-      expect(allowedAsk.json<AskResponse>().citations.map((c) => c.doc_id)).toEqual([
+      expect(beforeEdit.statusCode).toBe(200);
+      expect(beforeEdit.json<AskResponse>().refused).toBe(false);
+      expect(beforeEdit.json<AskResponse>().citations.map((c) => c.doc_id)).toEqual([
         'DOC-007',
       ]);
 
-      const forbiddenPatch = await app.inject({
-        method: 'PATCH',
-        url: '/api/users/u-priya/access-groups',
-        payload: {
-          actorUserId: 'u-nadia',
-          accessGroups: ['Everyone'],
-        },
-      });
-      expect(forbiddenPatch.statusCode).toBe(403);
+      // Remove Finance directly in Drive users.csv without waiting for TTL or calling POST /api/sync.
+      mockDrive.dataset.usersCsv = [
+        'user_id,name,title,role,email,access_groups',
+        'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
+        'u-priya,Priya Nair,Finance Coordinator,Member,priya@cedarline.test,Everyone',
+        'u-tariq,Tariq Haddad,Head of Operations,Admin,tariq@cedarline.test,Everyone; Ops; Finance',
+      ].join('\n');
 
-      const unknownTargetPatch = await app.inject({
-        method: 'PATCH',
-        url: '/api/users/u-nobody/access-groups',
-        payload: {
-          actorUserId: 'u-tariq',
-          accessGroups: ['Everyone'],
-        },
-      });
-      expect(unknownTargetPatch.statusCode).toBe(404);
-
-      const adminPatch = await app.inject({
-        method: 'PATCH',
-        url: '/api/users/u-priya/access-groups',
-        payload: {
-          actorUserId: 'u-tariq',
-          accessGroups: ['Everyone'],
-        },
-      });
-      expect(adminPatch.statusCode).toBe(200);
-      expect(adminPatch.json<UserProfile>().access_groups).toEqual(['Everyone']);
-
-      const deniedAfterPatch = await app.inject({
+      clock += 1_000;
+      const afterRevokeInDrive = await app.inject({
         method: 'POST',
         url: '/api/ask',
         payload: {
@@ -190,18 +171,38 @@ describe('API routes', () => {
           question: 'What are the payment terms for Vendor Z?',
         },
       });
-      expect(deniedAfterPatch.statusCode).toBe(200);
-      const deniedBody = deniedAfterPatch.json<AskResponse>();
-      expect(deniedBody.refused).toBe(true);
-      expect(deniedBody.mode).toBe('refusal');
-      expect(deniedBody.citations).toEqual([]);
-      expect(deniedBody.answer.toLowerCase()).toContain("i don't know");
+      expect(afterRevokeInDrive.statusCode).toBe(200);
+      expect(afterRevokeInDrive.json<AskResponse>().refused).toBe(true);
+      expect(afterRevokeInDrive.json<AskResponse>().citations).toEqual([]);
+
+      // Restore Finance directly in Drive users.csv -> immediately allowed on next question.
+      mockDrive.dataset.usersCsv = [
+        'user_id,name,title,role,email,access_groups',
+        'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
+        'u-priya,Priya Nair,Finance Coordinator,Member,priya@cedarline.test,Everyone; Finance',
+        'u-tariq,Tariq Haddad,Head of Operations,Admin,tariq@cedarline.test,Everyone; Ops; Finance',
+      ].join('\n');
+
+      clock += 1_000;
+      const afterRestoreInDrive = await app.inject({
+        method: 'POST',
+        url: '/api/ask',
+        payload: {
+          userId: 'u-priya',
+          question: 'What are the payment terms for Vendor Z?',
+        },
+      });
+      expect(afterRestoreInDrive.statusCode).toBe(200);
+      expect(afterRestoreInDrive.json<AskResponse>().refused).toBe(false);
+      expect(
+        afterRestoreInDrive.json<AskResponse>().citations.map((c) => c.doc_id),
+      ).toEqual(['DOC-007']);
     } finally {
       await app.close();
     }
   });
 
-  it('GET /api/sync and POST /api/sync refresh Google Drive data while keeping Admin overrides', async () => {
+  it('GET /api/sync and POST /api/sync refresh Google Drive data immediately', async () => {
     const { mockDrive, start } = buildFixtureApp();
     const { app } = await start();
 
@@ -215,16 +216,6 @@ describe('API routes', () => {
       expect(initialSync.configured).toBe(true);
       expect(initialSync.userCount).toBe(3);
       expect(initialSync.documentCount).toBe(4);
-
-      // Admin removes Finance from Priya in memory.
-      await app.inject({
-        method: 'PATCH',
-        url: '/api/users/u-priya/access-groups',
-        payload: {
-          actorUserId: 'u-tariq',
-          accessGroups: ['Everyone'],
-        },
-      });
 
       // Add a new Everyone document in Google Drive and trigger manual POST /api/sync.
       mockDrive.dataset.manifestCsv +=
@@ -247,6 +238,7 @@ describe('API routes', () => {
         url: '/api/documents?userId=u-priya',
       });
       expect(priyaDocsRes.json<DocumentRecord[]>().map((d) => d.doc_id)).toEqual([
+        'DOC-007',
         'DOC-009',
         'DOC-010',
       ]);

@@ -1,29 +1,20 @@
+import { google } from 'googleapis';
+
 export const DRIVE_FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 export const DRIVE_SHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
 export const DRIVE_DOC_MIME_TYPE = 'application/vnd.google-apps.document';
-
-const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 
 export interface DriveFileEntry {
   id: string;
   name: string;
   mimeType: string;
   modifiedTime?: string;
+  webViewLink?: string;
 }
 
 export interface DriveClient {
   listFolderFiles: (folderId: string) => Promise<DriveFileEntry[]>;
   readFileText: (file: DriveFileEntry) => Promise<string>;
-}
-
-interface DriveListResponse {
-  nextPageToken?: string;
-  files?: {
-    id?: string;
-    name?: string;
-    mimeType?: string;
-    modifiedTime?: string;
-  }[];
 }
 
 interface DriveErrorPayload {
@@ -35,123 +26,168 @@ interface DriveErrorPayload {
 const escapeDriveQueryLiteral = (value: string): string =>
   value.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
 
-const readDriveErrorMessage = async (response: Response): Promise<string> => {
-  try {
-    const payload = (await response.json()) as DriveErrorPayload;
-    const message = payload.error?.message?.trim();
-    if (message) {
-      return `${String(response.status)} ${message}`;
-    }
-  } catch {
-    // Fallback to HTTP status text when response body is not JSON.
+const extractErrorStatus = (error: unknown): number | undefined => {
+  if (typeof error !== 'object' || error === null) {
+    return undefined;
   }
-  return `HTTP ${String(response.status)} ${response.statusText}`.trim();
+  const candidate = error as { status?: unknown; response?: { status?: unknown } };
+  if (typeof candidate.status === 'number') {
+    return candidate.status;
+  }
+  if (typeof candidate.response?.status === 'number') {
+    return candidate.response.status;
+  }
+  return undefined;
+};
+
+const formatDriveError = (error: unknown): string => {
+  const status = extractErrorStatus(error);
+  if (typeof error === 'object' && error !== null && 'response' in error) {
+    const rawData = (error as { response?: { data?: unknown } }).response?.data;
+    let parsedData: unknown = rawData;
+    if (typeof rawData === 'string') {
+      try {
+        parsedData = JSON.parse(rawData) as unknown;
+      } catch {
+        parsedData = rawData;
+      }
+    }
+
+    if (
+      typeof parsedData === 'object' &&
+      parsedData !== null &&
+      'error' in parsedData &&
+      typeof (parsedData as DriveErrorPayload).error?.message === 'string'
+    ) {
+      const apiMessage = (parsedData as DriveErrorPayload).error?.message?.trim();
+      if (apiMessage) {
+        return status ? `${String(status)} ${apiMessage}` : apiMessage;
+      }
+    }
+  }
+
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return status ? `${String(status)} ${error.message}` : error.message;
+  }
+
+  return status ? `HTTP ${String(status)}` : 'Unknown Google Drive API error';
+};
+
+const responseDataToText = (data: unknown): string => {
+  if (typeof data === 'string') {
+    return data;
+  }
+  if (Buffer.isBuffer(data)) {
+    return data.toString('utf8');
+  }
+  if (data === null || data === undefined) {
+    return '';
+  }
+  return JSON.stringify(data);
 };
 
 export const createDriveClient = (
   apiKey: string,
-  fetchFn: typeof fetch = fetch,
+  fetchFn?: typeof fetch,
 ): DriveClient => {
+  const drive = google.drive({
+    version: 'v3',
+    auth: apiKey,
+    ...(fetchFn ? { fetchImplementation: fetchFn, retry: false } : {}),
+  });
+
   const listFolderFiles = async (folderId: string): Promise<DriveFileEntry[]> => {
     const results: DriveFileEntry[] = [];
     let pageToken: string | undefined;
 
     do {
-      const params = new URLSearchParams({
-        q: `'${escapeDriveQueryLiteral(folderId)}' in parents and trashed = false`,
-        fields: 'nextPageToken,files(id,name,mimeType,modifiedTime)',
-        pageSize: '1000',
-        supportsAllDrives: 'true',
-        includeItemsFromAllDrives: 'true',
-        key: apiKey,
-      });
-      if (pageToken) {
-        params.set('pageToken', pageToken);
-      }
+      try {
+        const response = await drive.files.list({
+          q: `'${escapeDriveQueryLiteral(folderId)}' in parents and trashed = false`,
+          fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)',
+          pageSize: 1000,
+          supportsAllDrives: true,
+          includeItemsFromAllDrives: true,
+          ...(pageToken ? { pageToken } : {}),
+        });
 
-      const response = await fetchFn(`${DRIVE_API_BASE}/files?${params.toString()}`);
-      if (!response.ok) {
-        throw new Error(
-          `Drive folder list failed (${await readDriveErrorMessage(response)})`,
-        );
-      }
-
-      const data = (await response.json()) as DriveListResponse;
-      for (const item of data.files ?? []) {
-        if (item.id && item.name && item.mimeType) {
-          results.push({
-            id: item.id,
-            name: item.name,
-            mimeType: item.mimeType,
-            ...(item.modifiedTime ? { modifiedTime: item.modifiedTime } : {}),
-          });
+        for (const item of response.data.files ?? []) {
+          if (item.id && item.name && item.mimeType) {
+            const webViewLink = item.webViewLink?.trim();
+            results.push({
+              id: item.id,
+              name: item.name,
+              mimeType: item.mimeType,
+              ...(item.modifiedTime ? { modifiedTime: item.modifiedTime } : {}),
+              ...(webViewLink ? { webViewLink } : {}),
+            });
+          }
         }
-      }
 
-      pageToken = data.nextPageToken;
+        pageToken = response.data.nextPageToken ?? undefined;
+      } catch (error) {
+        throw new Error(`Drive folder list failed (${formatDriveError(error)})`, {
+          cause: error,
+        });
+      }
     } while (pageToken);
 
     return results;
   };
 
-  const fetchMediaOrExport = async (
-    fileId: string,
-    exportMimeType?: string,
-  ): Promise<Response> => {
-    const encodedId = encodeURIComponent(fileId);
-    if (exportMimeType) {
-      const params = new URLSearchParams({
-        mimeType: exportMimeType,
-        key: apiKey,
-      });
-      return fetchFn(`${DRIVE_API_BASE}/files/${encodedId}/export?${params.toString()}`);
-    }
-
-    const params = new URLSearchParams({
-      alt: 'media',
-      supportsAllDrives: 'true',
-      key: apiKey,
-    });
-    return fetchFn(`${DRIVE_API_BASE}/files/${encodedId}?${params.toString()}`);
+  const exportFileText = async (fileId: string, mimeType: string): Promise<string> => {
+    const response = await drive.files.export(
+      { fileId, mimeType },
+      { responseType: 'text' },
+    );
+    return responseDataToText(response.data);
   };
 
   const readFileText = async (file: DriveFileEntry): Promise<string> => {
     if (file.mimeType === DRIVE_SHEET_MIME_TYPE) {
-      const response = await fetchMediaOrExport(file.id, 'text/csv');
-      if (!response.ok) {
+      try {
+        return await exportFileText(file.id, 'text/csv');
+      } catch (error) {
         throw new Error(
-          `Drive spreadsheet export failed for "${file.name}" (${await readDriveErrorMessage(response)})`,
+          `Drive spreadsheet export failed for "${file.name}" (${formatDriveError(error)})`,
+          { cause: error },
         );
       }
-      return response.text();
     }
 
     if (file.mimeType === DRIVE_DOC_MIME_TYPE) {
-      const markdownResponse = await fetchMediaOrExport(file.id, 'text/markdown');
-      if (markdownResponse.ok) {
-        return markdownResponse.text();
-      }
-      if (markdownResponse.status === 400) {
-        const plainResponse = await fetchMediaOrExport(file.id, 'text/plain');
-        if (plainResponse.ok) {
-          return plainResponse.text();
+      try {
+        return await exportFileText(file.id, 'text/markdown');
+      } catch (markdownError) {
+        if (extractErrorStatus(markdownError) === 400) {
+          try {
+            return await exportFileText(file.id, 'text/plain');
+          } catch (plainError) {
+            throw new Error(
+              `Drive document export failed for "${file.name}" (${formatDriveError(plainError)})`,
+              { cause: plainError },
+            );
+          }
         }
         throw new Error(
-          `Drive document export failed for "${file.name}" (${await readDriveErrorMessage(plainResponse)})`,
+          `Drive document export failed for "${file.name}" (${formatDriveError(markdownError)})`,
+          { cause: markdownError },
         );
       }
-      throw new Error(
-        `Drive document export failed for "${file.name}" (${await readDriveErrorMessage(markdownResponse)})`,
-      );
     }
 
-    const response = await fetchMediaOrExport(file.id);
-    if (!response.ok) {
+    try {
+      const response = await drive.files.get(
+        { fileId: file.id, alt: 'media', supportsAllDrives: true },
+        { responseType: 'text' },
+      );
+      return responseDataToText(response.data);
+    } catch (error) {
       throw new Error(
-        `Drive download failed for "${file.name}" (${await readDriveErrorMessage(response)})`,
+        `Drive download failed for "${file.name}" (${formatDriveError(error)})`,
+        { cause: error },
       );
     }
-    return response.text();
   };
 
   return {

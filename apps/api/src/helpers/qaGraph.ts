@@ -377,6 +377,7 @@ export const selectRankedDocuments = (
 export const toCitation = (doc: DocumentRecord): Citation => ({
   doc_id: doc.doc_id,
   file_name: doc.file_name,
+  ...(doc.drive_url ? { drive_url: doc.drive_url } : {}),
   title: doc.title,
   status: doc.status,
   owner: doc.owner,

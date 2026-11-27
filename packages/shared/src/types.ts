@@ -20,6 +20,7 @@ export type DocumentStatus =
 export interface DocumentRecord {
   doc_id: string;
   file_name: string;
+  drive_url?: string;
   title: string;
   owner: string;
   status: DocumentStatus;
@@ -33,6 +34,7 @@ export interface DocumentRecord {
 export interface Citation {
   doc_id: string;
   file_name: string;
+  drive_url?: string;
   title: string;
   status: DocumentStatus;
   owner: string;
@@ -52,11 +54,6 @@ export interface AskResponse {
   citations: Citation[];
   refused: boolean;
   mode: SynthesisMode;
-}
-
-export interface UpdateUserAccessGroupsRequest {
-  actorUserId: string;
-  accessGroups: string[];
 }
 
 export interface SyncResponse {

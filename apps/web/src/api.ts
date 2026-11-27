@@ -4,7 +4,6 @@ import type {
   DocumentRecord,
   HealthResponse,
   SyncResponse,
-  UpdateUserAccessGroupsRequest,
   UserProfile,
 } from '@company-brain/shared';
 
@@ -38,11 +37,11 @@ export const fetchSyncStatus = (): Promise<SyncResponse> =>
   requestJson<SyncResponse>('/api/sync');
 
 export const triggerDriveSync = (): Promise<SyncResponse> =>
-requestJson<SyncResponse>('/api/sync', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: '{}',
-});
+  requestJson<SyncResponse>('/api/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
 
 export const fetchUsers = (): Promise<UserProfile[]> =>
   requestJson<UserProfile[]>('/api/users');
@@ -56,16 +55,3 @@ export const askQuestion = (payload: AskRequest): Promise<AskResponse> =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-
-export const updateUserAccessGroups = (
-  targetUserId: string,
-  payload: UpdateUserAccessGroupsRequest,
-): Promise<UserProfile> =>
-  requestJson<UserProfile>(
-    `/api/users/${encodeURIComponent(targetUserId)}/access-groups`,
-    {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-  );

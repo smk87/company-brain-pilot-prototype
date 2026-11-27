@@ -18,7 +18,7 @@ cp .env.example .env
 
 - `GOOGLE_DRIVE_FOLDER_ID`: Google Drive folder ID (or full `https://drive.google.com/drive/folders/...` URL) of the shared `data` folder containing `users.csv`, `manifest.csv`, and a `documents/` subfolder. Share the folder as **Anyone with the link (Viewer)**.
 - `GOOGLE_DRIVE_API_KEY`: Google Cloud API key with the **Google Drive API** enabled.
-- `DRIVE_SYNC_TTL_MS`: Automatic cache refresh interval in milliseconds (defaults to `60000`; set `0` to disable TTL auto-refresh).
+- `DRIVE_SYNC_TTL_MS`: Automatic full-corpus cache refresh interval in milliseconds (defaults to `60000`; set `0` to disable TTL auto-refresh). Note: `users.csv` access permissions are also refreshed directly from Drive before `/api/ask`, `/api/users`, and `/api/documents` requests so Drive permission edits apply immediately.
 - `GROQ_API_KEY`: Groq API key for LLM synthesis (`ChatGroq` via `@langchain/groq`). Required when answering matched questions (`POST /api/ask` returns `503` if unset).
 - `GROQ_MODEL`: Groq model name (defaults to `openai/gpt-oss-120b`).
 - `PORT` / `HOST`: Fastify server bind settings (defaults to `3001` and `127.0.0.1`).
@@ -35,11 +35,10 @@ Inside the configured Google Drive `data` folder:
 
 - `GET /api/health` — Service health check
 - `GET /api/sync` — Latest Google Drive sync status, record counts, and warnings
-- `POST /api/sync` — Force an immediate refresh from Google Drive (preserving in-memory Admin role-group edits)
+- `POST /api/sync` — Force an immediate refresh from Google Drive
 - `GET /api/users` — List users, roles (`Admin` | `Member`), and live `access_groups`
 - `GET /api/documents?userId=<id>` — List authorized documents for a user (pre-filtered by `access_groups`)
 - `POST /api/ask` — Execute trusted Q&A pipeline (`{ userId, question }`)
-- `PATCH /api/users/:userId/access-groups` — Update a user's `access_groups` (`Admin` only; takes effect immediately)
 
 ## Scripts
 

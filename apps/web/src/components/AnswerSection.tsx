@@ -71,7 +71,20 @@ export const AnswerSection = ({ response, errorMessage }: AnswerSectionProps) =>
                   </div>
                   <div>
                     <dt>File</dt>
-                    <dd>{citation.file_name}</dd>
+                    <dd>
+                      {citation.drive_url ? (
+                        <a
+                          className="citation-link"
+                          href={citation.drive_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {citation.file_name}
+                        </a>
+                      ) : (
+                        citation.file_name
+                      )}
+                    </dd>
                   </div>
                   <div>
                     <dt>Owner</dt>

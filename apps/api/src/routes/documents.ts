@@ -22,7 +22,7 @@ export const documentsRoutes: FastifyPluginCallback<DocumentsRoutesOptions> = (
       }
 
       try {
-        await dataStore.ensureFresh();
+        await dataStore.refreshUsers();
         const docs = dataStore.getAuthorizedDocumentsForUser(userId);
         return reply.send(docs);
       } catch (error) {

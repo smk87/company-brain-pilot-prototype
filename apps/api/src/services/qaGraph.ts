@@ -138,9 +138,10 @@ export const createQaGraph = (deps: QaGraphDeps): QaGraphService => {
     deps.fetchFn,
   );
 
-  // Stage 1: refresh cached Drive data if stale, then enforce user access control strictly.
+  // Stage 1: ensure cached Drive corpus is fresh and read latest users.csv,
+  // then enforce user access control strictly.
   const filterAuthorizedDocs = async (state: QaState): Promise<Partial<QaState>> => {
-    await deps.dataStore.ensureFresh();
+    await deps.dataStore.refreshUsers();
     const authorizedDocs = deps.dataStore.getAuthorizedDocumentsForUser(state.userId);
     return { authorizedDocs };
   };

@@ -69,6 +69,9 @@ describe('DataStore Google Drive ingestion', () => {
       'DOC-004',
       'DOC-005',
     ]);
+    expect(nadiaDocs[0]?.drive_url).toBe(
+      'https://drive.google.com/file/d/doc-file-1/view',
+    );
   });
 
   it('supports Google Sheets and Google Docs exports plus URL folder ID extraction', async () => {
@@ -95,6 +98,7 @@ describe('DataStore Google Drive ingestion', () => {
         {
           name: 'Finance_Handbook',
           mimeType: DRIVE_DOC_MIME_TYPE,
+          webViewLink: 'https://docs.google.com/document/d/finance-doc-id/edit',
           content: '# Finance Handbook\nApproved finance policies.',
         },
       ],
@@ -109,6 +113,9 @@ describe('DataStore Google Drive ingestion', () => {
     expect(store.getUsers()).toHaveLength(1);
     expect(store.getAllDocuments()).toHaveLength(1);
     expect(store.getAllDocuments()[0]?.content).toContain('Approved finance policies');
+    expect(store.getAllDocuments()[0]?.drive_url).toBe(
+      'https://docs.google.com/document/d/finance-doc-id/edit',
+    );
   });
 
   it('ingests unindexed .md files with Unknown status and Ops access, skipping missing files safely', async () => {
@@ -179,7 +186,7 @@ describe('DataStore Google Drive ingestion', () => {
     expect(emptyStore.getWarnings().length).toBeGreaterThan(0);
   });
 
-  it('refreshes dynamically on TTL expiration while preserving Admin access_group overrides', async () => {
+  it('refreshes dynamically on TTL expiration and applies users.csv edits immediately', async () => {
     let clock = 1_000;
     const mockDrive = createMockDriveFetch({
       usersCsv: [
@@ -209,31 +216,28 @@ describe('DataStore Google Drive ingestion', () => {
 
     expect(mockDrive.getListCallCount()).toBe(2);
 
-    // Non-admin update is rejected with 403.
-    expect(() =>
-      store.updateUserAccessGroups({
-        actorUserId: 'u-nadia',
-        targetUserId: 'u-priya',
-        accessGroups: ['Everyone'],
-      }),
-    ).toThrowError(DataStoreError);
-
-    // Admin Tariq removes Finance from Priya -> immediate exclusion.
-    store.updateUserAccessGroups({
-      actorUserId: 'u-tariq',
-      targetUserId: 'u-priya',
-      accessGroups: ['Everyone'],
-    });
-    expect(store.getAuthorizedDocumentsForUser('u-priya').map((d) => d.doc_id)).toEqual([
-      'DOC-001',
-    ]);
-
     // Within TTL (<5000ms): ensureFresh does not re-fetch Drive.
     clock += 2_000;
     await store.ensureFresh();
     expect(mockDrive.getListCallCount()).toBe(2);
 
-    // New document added to Drive + TTL expired -> auto-refreshes, AND Priya still lacks Finance!
+    // Within TTL: editing users.csv in Drive is picked up immediately by refreshUsers()
+    // with only a root folder list (no documents subfolder list).
+    mockDrive.dataset.usersCsv = [
+      'user_id,name,title,role,email,access_groups',
+      'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
+      'u-priya,Priya Nair,Finance Coordinator,Member,priya@cedarline.test,Everyone',
+      'u-tariq,Tariq Haddad,Head of Operations,Admin,tariq@cedarline.test,Everyone; Ops; Finance',
+    ].join('\n');
+
+    await store.refreshUsers();
+    expect(mockDrive.getListCallCount()).toBe(3);
+    expect(store.getUserAccessGroups('u-priya')).toEqual(['Everyone']);
+    expect(store.getAuthorizedDocumentsForUser('u-priya').map((d) => d.doc_id)).toEqual([
+      'DOC-001',
+    ]);
+
+    // New document added to Drive + TTL expired -> full auto-refresh picks it up.
     mockDrive.dataset.manifestCsv +=
       '\nDOC-003,New_Public_FAQ.md,New Public FAQ,Tariq Haddad,Approved,2026-02-20,2026-02-20,Everyone';
     mockDrive.dataset.docs?.push({
@@ -243,12 +247,11 @@ describe('DataStore Google Drive ingestion', () => {
 
     clock += 5_000;
     await store.ensureFresh();
-    expect(mockDrive.getListCallCount()).toBe(4);
+    expect(mockDrive.getListCallCount()).toBe(5);
     expect(store.getAuthorizedDocumentsForUser('u-priya').map((d) => d.doc_id)).toEqual([
       'DOC-001',
       'DOC-003',
     ]);
-    expect(store.getUserAccessGroups('u-priya')).toEqual(['Everyone']);
 
     // Transient Drive failure during background TTL keeps previously cached data,
     // while explicit sync() throws 502 DataStoreError.
