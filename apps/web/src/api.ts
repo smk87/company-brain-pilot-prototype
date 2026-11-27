@@ -2,6 +2,8 @@ import type {
   AskRequest,
   AskResponse,
   DocumentRecord,
+  FeedbackRecord,
+  FeedbackRequest,
   HealthResponse,
   SyncResponse,
   UserProfile,
@@ -51,6 +53,15 @@ export const fetchAuthorizedDocuments = (userId: string): Promise<DocumentRecord
 
 export const askQuestion = (payload: AskRequest): Promise<AskResponse> =>
   requestJson<AskResponse>('/api/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+export const submitAnswerFeedback = (
+  payload: FeedbackRequest,
+): Promise<FeedbackRecord> =>
+  requestJson<FeedbackRecord>('/api/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

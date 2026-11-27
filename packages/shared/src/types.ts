@@ -64,3 +64,26 @@ export interface SyncResponse {
   warnings: string[];
   error?: string;
 }
+
+export type FeedbackReason =
+  | 'incorrect_answer'
+  | 'outdated_or_draft_source'
+  | 'false_refusal'
+  | 'wrong_or_missing_citation'
+  | 'other';
+
+export interface FeedbackRequest {
+  userId: string;
+  question: string;
+  answer: string;
+  mode: SynthesisMode;
+  refused: boolean;
+  citations: Citation[];
+  reason: FeedbackReason;
+  comment?: string;
+}
+
+export interface FeedbackRecord extends FeedbackRequest {
+  feedbackId: string;
+  createdAt: string;
+}

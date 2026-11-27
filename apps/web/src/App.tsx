@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type {
   AskResponse,
   DocumentRecord,
+  FeedbackReason,
+  FeedbackRecord,
   SyncResponse,
   UserProfile,
 } from '@company-brain/shared';
@@ -12,6 +14,7 @@ import {
   fetchHealth,
   fetchSyncStatus,
   fetchUsers,
+  submitAnswerFeedback,
   triggerDriveSync,
 } from './api.js';
 import { AnswerSection } from './components/AnswerSection.js';
@@ -40,9 +43,17 @@ const App = () => {
   const [authorizedDocs, setAuthorizedDocs] = useState<DocumentRecord[]>([]);
 
   const [question, setQuestion] = useState<string>('');
+  const [submittedQuestion, setSubmittedQuestion] = useState<string>('');
   const [isAsking, setIsAsking] = useState<boolean>(false);
   const [askResponse, setAskResponse] = useState<AskResponse | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
+  const [answerSequence, setAnswerSequence] = useState<number>(0);
+
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState<boolean>(false);
+  const [submittedFeedback, setSubmittedFeedback] = useState<FeedbackRecord | null>(
+    null,
+  );
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const activeUser =
     users.find((user) => user.user_id === activeUserId) ?? users[0] ?? null;
@@ -111,6 +122,10 @@ const App = () => {
     setActiveUserId(userId);
     setAskResponse(null);
     setAskError(null);
+    setSubmittedQuestion('');
+    setSubmittedFeedback(null);
+    setFeedbackError(null);
+    setIsSubmittingFeedback(false);
     void fetchUsers()
       .then((refreshedUsers) => {
         setUsers(refreshedUsers);
@@ -143,18 +158,24 @@ const App = () => {
 
   const handleAskSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activeUser || question.trim().length === 0) {
+    const trimmedQuestion = question.trim();
+    if (!activeUser || trimmedQuestion.length === 0) {
       return;
     }
 
     setIsAsking(true);
     setAskError(null);
+    setSubmittedFeedback(null);
+    setFeedbackError(null);
+    setIsSubmittingFeedback(false);
     try {
       const response = await askQuestion({
         userId: activeUser.user_id,
-        question: question.trim(),
+        question: trimmedQuestion,
       });
+      setSubmittedQuestion(trimmedQuestion);
       setAskResponse(response);
+      setAnswerSequence((prev) => prev + 1);
       void fetchUsers()
         .then((refreshedUsers) => {
           setUsers(refreshedUsers);
@@ -164,11 +185,46 @@ const App = () => {
         });
     } catch (error) {
       setAskResponse(null);
+      setSubmittedQuestion('');
       setAskError(
         error instanceof Error ? error.message : 'Unable to process question.',
       );
     } finally {
       setIsAsking(false);
+    }
+  };
+
+  const handleSubmitFeedback = async (reason: FeedbackReason, comment?: string) => {
+    if (
+      !activeUser ||
+      !askResponse ||
+      submittedQuestion.length === 0 ||
+      submittedFeedback ||
+      isSubmittingFeedback
+    ) {
+      return;
+    }
+
+    setIsSubmittingFeedback(true);
+    setFeedbackError(null);
+    try {
+      const record = await submitAnswerFeedback({
+        userId: activeUser.user_id,
+        question: submittedQuestion,
+        answer: askResponse.answer,
+        mode: askResponse.mode,
+        refused: askResponse.refused,
+        citations: askResponse.citations,
+        reason,
+        ...(comment?.trim() ? { comment: comment.trim() } : {}),
+      });
+      setSubmittedFeedback(record);
+    } catch (error) {
+      setFeedbackError(
+        error instanceof Error ? error.message : 'Unable to submit feedback.',
+      );
+    } finally {
+      setIsSubmittingFeedback(false);
     }
   };
 
@@ -240,7 +296,16 @@ const App = () => {
           }}
         />
 
-        <AnswerSection response={askResponse} errorMessage={askError} />
+        <AnswerSection
+          response={askResponse}
+          errorMessage={askError}
+          answerKey={`${activeUser?.user_id ?? ''}-${String(answerSequence)}`}
+          canSubmitFeedback={Boolean(activeUser && submittedQuestion.length > 0)}
+          isSubmittingFeedback={isSubmittingFeedback}
+          submittedFeedback={submittedFeedback}
+          feedbackError={feedbackError}
+          onSubmitFeedback={handleSubmitFeedback}
+        />
       </div>
     </main>
   );

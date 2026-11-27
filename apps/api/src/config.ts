@@ -9,10 +9,17 @@ export interface AppConfig {
   driveSyncTtlMs: number;
   groqApiKey?: string;
   groqModel: string;
+  feedbackLogPath: string;
 }
 
 const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
 const DEFAULT_DRIVE_SYNC_TTL_MS = 60_000;
+const DEFAULT_FEEDBACK_LOG_RELATIVE_PATH = path.join(
+  'apps',
+  'api',
+  'data',
+  'feedback.jsonl',
+);
 
 export const getRepoRoot = (): string => {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -55,6 +62,12 @@ export const loadConfig = (overrides: Partial<AppConfig> = {}): AppConfig => {
   const rawGroqModel = process.env.GROQ_MODEL?.trim();
   const groqModel =
     rawGroqModel && rawGroqModel.length > 0 ? rawGroqModel : DEFAULT_GROQ_MODEL;
+  const rawFeedbackLogPath = process.env.FEEDBACK_LOG_PATH?.trim();
+  const feedbackLogPath = rawFeedbackLogPath
+    ? path.isAbsolute(rawFeedbackLogPath)
+      ? rawFeedbackLogPath
+      : path.resolve(getRepoRoot(), rawFeedbackLogPath)
+    : path.join(getRepoRoot(), DEFAULT_FEEDBACK_LOG_RELATIVE_PATH);
 
   return {
     port: Number.isFinite(port) ? port : 3001,
@@ -64,6 +77,7 @@ export const loadConfig = (overrides: Partial<AppConfig> = {}): AppConfig => {
     driveSyncTtlMs,
     ...(rawGroqApiKey ? { groqApiKey: rawGroqApiKey } : {}),
     groqModel,
+    feedbackLogPath,
     ...overrides,
   };
 };

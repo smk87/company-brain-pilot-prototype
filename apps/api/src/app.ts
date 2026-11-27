@@ -4,10 +4,12 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type AppConfig } from './config.js';
 import { askRoutes } from './routes/ask.js';
 import { documentsRoutes } from './routes/documents.js';
+import { feedbackRoutes } from './routes/feedback.js';
 import { healthRoutes } from './routes/health.js';
 import { syncRoutes } from './routes/sync.js';
 import { usersRoutes } from './routes/users.js';
 import { createDataStore, type DataStore } from './services/dataStore.js';
+import { createFeedbackStore, type FeedbackStore } from './services/feedbackStore.js';
 import { createQaGraph, type LlmInvokeFn } from './services/qaGraph.js';
 
 export interface BuildAppOptions {
@@ -20,6 +22,7 @@ export interface BuildAppResult {
   app: FastifyInstance;
   config: AppConfig;
   dataStore: DataStore;
+  feedbackStore: FeedbackStore;
 }
 
 export const buildApp = async (
@@ -41,6 +44,10 @@ export const buildApp = async (
     llmInvoke: options.llmInvoke,
     fetchFn: options.fetchFn,
   });
+  const feedbackStore = createFeedbackStore({
+    logPath: config.feedbackLogPath,
+    nowFn: options.nowFn,
+  });
 
   const app = Fastify({
     logger: process.env.NODE_ENV !== 'test',
@@ -56,6 +63,7 @@ export const buildApp = async (
   await app.register(documentsRoutes, { dataStore });
   await app.register(askRoutes, { qaGraph });
   await app.register(syncRoutes, { dataStore });
+  await app.register(feedbackRoutes, { dataStore, feedbackStore });
 
-  return { app, config, dataStore };
+  return { app, config, dataStore, feedbackStore };
 };

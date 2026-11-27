@@ -1,6 +1,10 @@
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type {
   AskResponse,
   DocumentRecord,
+  FeedbackRecord,
   SyncResponse,
   UserProfile,
 } from '@company-brain/shared';
@@ -16,7 +20,11 @@ const mockLlmInvoke: LlmInvokeFn = (messages) => {
   return Promise.resolve(`Synthesized:\n${content}`);
 };
 
-const buildFixtureApp = (nowFn?: () => number, includeLlm = true) => {
+const buildFixtureApp = (
+  nowFn?: () => number,
+  includeLlm = true,
+  feedbackLogPath?: string,
+) => {
   const mockDrive = createMockDriveFetch({
     usersCsv: [
       'user_id,name,title,role,email,access_groups',
@@ -61,6 +69,7 @@ const buildFixtureApp = (nowFn?: () => number, includeLlm = true) => {
           googleDriveApiKey: 'test-api-key',
           driveSyncTtlMs: 60_000,
           groqApiKey: includeLlm ? 'test-groq-key' : '',
+          ...(feedbackLogPath ? { feedbackLogPath } : {}),
         },
         {
           fetchFn: mockDrive.fetchFn,
@@ -305,6 +314,143 @@ describe('API routes', () => {
       expect(response.json<{ error: string }>().error).toContain('GROQ_API_KEY');
     } finally {
       await app.close();
+    }
+  });
+
+  it('POST /api/feedback validates payloads, enforces live users.csv, and persists JSONL records', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'routes-feedback-'));
+    const feedbackLogPath = path.join(tempDir, 'logs', 'feedback.jsonl');
+    const { mockDrive, start } = buildFixtureApp(undefined, true, feedbackLogPath);
+    const { app } = await start();
+
+    try {
+      const invalidMissingQuestion = await app.inject({
+        method: 'POST',
+        url: '/api/feedback',
+        payload: {
+          userId: 'u-nadia',
+          question: '   ',
+          answer: 'Some answer',
+          mode: 'groq',
+          refused: false,
+          citations: [],
+          reason: 'incorrect_answer',
+        },
+      });
+      expect(invalidMissingQuestion.statusCode).toBe(400);
+
+      const invalidReason = await app.inject({
+        method: 'POST',
+        url: '/api/feedback',
+        payload: {
+          userId: 'u-nadia',
+          question: 'What is the onboarding checklist?',
+          answer: 'Some answer',
+          mode: 'groq',
+          refused: false,
+          citations: [],
+          reason: 'unsupported_reason',
+        },
+      });
+      expect(invalidReason.statusCode).toBe(400);
+
+      const unknownUser = await app.inject({
+        method: 'POST',
+        url: '/api/feedback',
+        payload: {
+          userId: 'u-missing',
+          question: 'What is the onboarding checklist?',
+          answer: 'Some answer',
+          mode: 'groq',
+          refused: false,
+          citations: [],
+          reason: 'incorrect_answer',
+        },
+      });
+      expect(unknownUser.statusCode).toBe(404);
+
+      // Verify rejected requests wrote nothing to feedbackLogPath.
+      await expect(access(feedbackLogPath)).rejects.toThrow();
+
+      const groqFeedbackRes = await app.inject({
+        method: 'POST',
+        url: '/api/feedback',
+        payload: {
+          userId: 'u-nadia',
+          question: 'What is the current operations onboarding checklist?',
+          answer: 'Follow OPS-V3-2026.',
+          mode: 'groq',
+          refused: false,
+          citations: [
+            {
+              doc_id: 'DOC-001',
+              file_name: 'Ops_Checklist_v3.md',
+              title: 'Operations Onboarding Checklist v3',
+              status: 'Approved',
+              owner: 'Nadia Rahman',
+              last_reviewed: '2026-02-01',
+              access_group: 'Ops',
+            },
+          ],
+          reason: 'incorrect_answer',
+          comment: 'Missed escalation step 4.',
+        },
+      });
+      expect(groqFeedbackRes.statusCode).toBe(201);
+      const groqRecord = groqFeedbackRes.json<FeedbackRecord>();
+      expect(groqRecord.feedbackId).toBeTruthy();
+      expect(groqRecord.createdAt).toBeTruthy();
+      expect(groqRecord.comment).toBe('Missed escalation step 4.');
+
+      const refusalFeedbackRes = await app.inject({
+        method: 'POST',
+        url: '/api/feedback',
+        payload: {
+          userId: 'u-priya',
+          question: 'What are Vendor Z terms?',
+          answer: "I don't know based on authorized documents.",
+          mode: 'refusal',
+          refused: true,
+          citations: [],
+          reason: 'false_refusal',
+        },
+      });
+      expect(refusalFeedbackRes.statusCode).toBe(201);
+      const refusalRecord = refusalFeedbackRes.json<FeedbackRecord>();
+      expect(refusalRecord.mode).toBe('refusal');
+      expect(refusalRecord.refused).toBe(true);
+      expect(refusalRecord.citations).toEqual([]);
+
+      // Remove u-priya from Drive users.csv -> immediate 404 on next feedback call.
+      mockDrive.dataset.usersCsv = [
+        'user_id,name,title,role,email,access_groups',
+        'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
+        'u-tariq,Tariq Haddad,Head of Operations,Admin,tariq@cedarline.test,Everyone; Ops; Finance',
+      ].join('\n');
+
+      const removedUserRes = await app.inject({
+        method: 'POST',
+        url: '/api/feedback',
+        payload: {
+          userId: 'u-priya',
+          question: 'What are Vendor Z terms?',
+          answer: "I don't know.",
+          mode: 'refusal',
+          refused: true,
+          citations: [],
+          reason: 'false_refusal',
+        },
+      });
+      expect(removedUserRes.statusCode).toBe(404);
+
+      const logContent = await readFile(feedbackLogPath, 'utf8');
+      const lines = logContent.trim().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(JSON.parse(lines[0])).toEqual(groqRecord);
+      expect(JSON.parse(lines[1])).toEqual(refusalRecord);
+    } finally {
+      await app.close();
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });
