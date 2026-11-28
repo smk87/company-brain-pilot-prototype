@@ -1,6 +1,6 @@
-# Company Brain Pilot
+# Company Brain Pilot Prototype
 
-Monorepo pilot for **Cedarline Property Management** built with **React 19** (`apps/web`), **Fastify v5** + **LangGraph** + **Groq AI** (`@langchain/groq`) + **Google Drive API v3** (`googleapis`) (`apps/api`), and shared TypeScript contracts (`packages/shared`) using Yarn workspaces.
+Prototype for Company Brain Pilot of **Cedarline Property Management** built with **React 19** (`apps/web`), **Fastify v5** + **LangGraph** + **Groq AI** (`@langchain/groq`) + **Google Drive API v3** (`googleapis`) (`apps/api`), and shared TypeScript contracts (`packages/shared`) using Yarn workspaces.
 
 ## Features
 
