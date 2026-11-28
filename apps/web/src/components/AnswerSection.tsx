@@ -29,7 +29,7 @@ const FEEDBACK_REASON_OPTIONS: readonly {
 ];
 
 const formatModeLabel = (mode: SynthesisMode): string =>
-  mode === 'groq' ? 'Groq AI Synthesis' : 'Refusal Guard';
+  mode === 'groq' ? 'AI Generated' : 'Refusal Guard';
 
 const formatReasonLabel = (reason: FeedbackReason): string =>
   FEEDBACK_REASON_OPTIONS.find((option) => option.value === reason)?.label ?? reason;
