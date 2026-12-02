@@ -5,6 +5,7 @@ import type {
   AskResponse,
   DocumentRecord,
   FeedbackRecord,
+  HealthResponse,
   SyncResponse,
   UserProfile,
 } from '@company-brain/shared';
@@ -451,6 +452,86 @@ describe('API routes', () => {
     } finally {
       await app.close();
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serves /api/health immediately with deferInitialSync and awaits initial sync for data routes', async () => {
+    const mockDrive = createMockDriveFetch({
+      usersCsv: [
+        'user_id,name,title,role,email,access_groups',
+        'u-nadia,Nadia Rahman,Operations Manager,Member,nadia@cedarline.test,Everyone; Ops',
+      ].join('\n'),
+      manifestCsv: [
+        'doc_id,file_name,title,owner,status,last_modified,last_reviewed,access_group',
+        'DOC-001,Ops_Checklist_v3.md,Operations Onboarding Checklist v3,Nadia Rahman,Approved,2026-01-10,2026-02-01,Ops',
+      ].join('\n'),
+      docs: [
+        {
+          name: 'Ops_Checklist_v3.md',
+          content: '# Operations Onboarding Checklist v3\nFollow step code OPS-V3-2026.',
+        },
+      ],
+    });
+
+    let releaseDrive!: () => void;
+    const driveGate = new Promise<void>((resolve) => {
+      releaseDrive = resolve;
+    });
+
+    const gatedFetch: typeof fetch = async (input, init) => {
+      await driveGate;
+      return mockDrive.fetchFn(input, init);
+    };
+
+    const { app, dataStore } = await buildApp(
+      {
+        googleDriveFolderId: 'drive-root-123',
+        googleDriveApiKey: 'test-api-key',
+        driveSyncTtlMs: 60_000,
+      },
+      {
+        fetchFn: gatedFetch,
+        deferInitialSync: true,
+      },
+    );
+
+    try {
+      expect(mockDrive.getListCallCount()).toBe(0);
+
+      const initialSyncPromise = dataStore.ensureFresh();
+
+      const healthRes = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+      });
+      expect(healthRes.statusCode).toBe(200);
+      expect(healthRes.json<HealthResponse>().status).toBe('ok');
+
+      const usersPromise = app.inject({
+        method: 'GET',
+        url: '/api/users',
+      });
+      const syncPromise = app.inject({
+        method: 'GET',
+        url: '/api/sync',
+      });
+
+      // Allow Fastify's inject pipeline to enter the route handlers while Drive is still blocked.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      releaseDrive();
+      await initialSyncPromise;
+
+      const [usersRes, syncRes] = await Promise.all([usersPromise, syncPromise]);
+      expect(usersRes.statusCode).toBe(200);
+      expect(usersRes.json<UserProfile[]>().map((u) => u.user_id)).toEqual(['u-nadia']);
+
+      expect(syncRes.statusCode).toBe(200);
+      expect(syncRes.json<SyncResponse>().userCount).toBe(1);
+      expect(syncRes.json<SyncResponse>().documentCount).toBe(1);
+      expect(mockDrive.getListCallCount()).toBe(2);
+    } finally {
+      releaseDrive();
+      await app.close();
     }
   });
 });

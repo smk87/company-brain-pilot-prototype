@@ -36,10 +36,21 @@ const loadRootEnv = (): void => {
 
 const start = async () => {
   loadRootEnv();
-  const { app, config } = await buildApp();
+  const { app, config, dataStore } = await buildApp({}, { deferInitialSync: true });
 
   try {
     await app.listen({ port: config.port, host: config.host });
+    // Sync Google Drive in the background after binding the port so requests never hit ECONNREFUSED.
+    void dataStore
+      .ensureFresh()
+      .then(() => {
+        for (const warning of dataStore.getWarnings()) {
+          app.log.warn(warning);
+        }
+      })
+      .catch((err: unknown) => {
+        app.log.error(err);
+      });
   } catch (err) {
     app.log.error(err);
     process.exitCode = 1;

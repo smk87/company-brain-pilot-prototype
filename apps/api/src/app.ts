@@ -16,6 +16,7 @@ export interface BuildAppOptions {
   llmInvoke?: LlmInvokeFn;
   fetchFn?: typeof fetch;
   nowFn?: () => number;
+  deferInitialSync?: boolean;
 }
 
 export interface BuildAppResult {
@@ -36,6 +37,7 @@ export const buildApp = async (
     driveSyncTtlMs: config.driveSyncTtlMs,
     fetchFn: options.fetchFn,
     nowFn: options.nowFn,
+    deferInitialSync: options.deferInitialSync,
   });
   const qaGraph = createQaGraph({
     dataStore,

@@ -6,6 +6,7 @@ import {
   findNamedFile,
   loadCorpusFromDrive,
   parseUsersCsv,
+  type CachedDriveText,
 } from '../helpers/dataStore.js';
 import {
   createDriveClient,
@@ -34,6 +35,8 @@ export interface DataStoreOptions {
   fetchFn?: typeof fetch;
   /** Optional clock override (used in tests to simulate TTL expiration). */
   nowFn?: () => number;
+  /** Skip awaiting the initial Google Drive sync during store creation. */
+  deferInitialSync?: boolean;
 }
 
 const DEFAULT_DRIVE_SYNC_TTL_MS = 60_000;
@@ -60,6 +63,9 @@ export class DataStore {
   private lastSyncedAtMs: number | null = null;
   private lastSyncedAtIso: string | null = null;
   private lastSyncError: string | undefined;
+  private hasLoadedUsers = false;
+  private cachedUsersModifiedTime: string | undefined;
+  private readonly cachedCorpusTexts = new Map<string, CachedDriveText>();
 
   // Single-flight promises prevent duplicate concurrent Drive requests under load.
   private inFlightSync: Promise<SyncResponse> | null = null;
@@ -80,6 +86,21 @@ export class DataStore {
   /** Forces an immediate full Drive sync and throws a 502 DataStoreError on failure. */
   async sync(): Promise<SyncResponse> {
     return this.executeSync(true);
+  }
+
+  /**
+   * Waits for the initial startup sync to settle if one is in flight or has not run yet.
+   * Subsequent calls after startup resolve immediately without triggering a TTL refresh.
+   */
+  async waitForInitialSync(): Promise<void> {
+    if (this.inFlightSync) {
+      await this.inFlightSync;
+      return;
+    }
+
+    if (this.lastSyncedAtMs === null) {
+      await this.ensureFresh();
+    }
   }
 
   /**
@@ -140,9 +161,27 @@ export class DataStore {
     client: DriveClient,
     folderId: string,
     rootEntries: DriveFileEntry[],
+    useModifiedTimeCache: boolean,
   ): Promise<{ users: UserProfile[]; warnings: string[] }> {
     const usersEntry = findNamedFile(rootEntries, 'users.csv', 'users');
-    const usersCsv = usersEntry ? await client.readFileText(usersEntry) : null;
+    if (!usersEntry) {
+      this.hasLoadedUsers = false;
+      this.cachedUsersModifiedTime = undefined;
+      return parseUsersCsv(null, folderId);
+    }
+
+    if (
+      useModifiedTimeCache &&
+      this.hasLoadedUsers &&
+      usersEntry.modifiedTime &&
+      this.cachedUsersModifiedTime === usersEntry.modifiedTime
+    ) {
+      return { users: this.getUsers(), warnings: [...this.userWarnings] };
+    }
+
+    const usersCsv = await client.readFileText(usersEntry);
+    this.cachedUsersModifiedTime = usersEntry.modifiedTime;
+    this.hasLoadedUsers = true;
     return parseUsersCsv(usersCsv, folderId);
   }
 
@@ -159,6 +198,7 @@ export class DataStore {
         client,
         this.folderId,
         rootEntries,
+        true,
       );
       this.users = users;
       this.userWarnings = warnings;
@@ -184,6 +224,9 @@ export class DataStore {
     if (!this.folderId || !this.apiKey) {
       this.users = [];
       this.documents = [];
+      this.hasLoadedUsers = false;
+      this.cachedUsersModifiedTime = undefined;
+      this.cachedCorpusTexts.clear();
       this.userWarnings = [
         'Google Drive is not configured: set GOOGLE_DRIVE_FOLDER_ID and GOOGLE_DRIVE_API_KEY.',
       ];
@@ -195,13 +238,17 @@ export class DataStore {
     }
 
     const client = createDriveClient(this.apiKey, this.fetchFn);
+    const useCache = !throwOnError;
+    if (!useCache) {
+      this.cachedCorpusTexts.clear();
+    }
 
     try {
       // Fetch users and the document corpus concurrently from the shared root folder listing.
       const rootEntries = await client.listFolderFiles(this.folderId);
       const [usersResult, corpusResult] = await Promise.all([
-        this.fetchUsers(client, this.folderId, rootEntries),
-        loadCorpusFromDrive(client, this.folderId, rootEntries),
+        this.fetchUsers(client, this.folderId, rootEntries, useCache),
+        loadCorpusFromDrive(client, this.folderId, rootEntries, this.cachedCorpusTexts),
       ]);
 
       this.users = usersResult.users;
@@ -272,11 +319,13 @@ export class DataStore {
   }
 }
 
-/** Creates a DataStore and performs the initial startup Drive sync before returning it. */
+/** Creates a DataStore and optionally performs the initial startup Drive sync before returning it. */
 export const createDataStore = async (
   options: DataStoreOptions = {},
 ): Promise<DataStore> => {
   const store = new DataStore(options);
-  await store.ensureFresh();
+  if (!options.deferInitialSync) {
+    await store.ensureFresh();
+  }
   return store;
 };

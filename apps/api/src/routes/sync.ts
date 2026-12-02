@@ -21,7 +21,10 @@ export const syncRoutes: FastifyPluginCallback<SyncRoutesOptions> = (
     },
   );
 
-  fastify.get<{ Reply: SyncResponse }>('/api/sync', () => dataStore.getSyncStatus());
+  fastify.get<{ Reply: SyncResponse }>('/api/sync', async () => {
+    await dataStore.waitForInitialSync();
+    return dataStore.getSyncStatus();
+  });
 
   fastify.post<{ Reply: SyncResponse }>('/api/sync', async (_request, reply) => {
     try {

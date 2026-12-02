@@ -263,4 +263,126 @@ describe('DataStore Google Drive ingestion', () => {
 
     await expect(store.sync()).rejects.toThrowError(DataStoreError);
   });
+
+  it('skips redundant file downloads when modifiedTime is unchanged and summarizes HTML 403 errors', async () => {
+    let clock = 1_000;
+    let usersModifiedTime = '2026-12-01T10:00:00.000Z';
+    let docModifiedTime = '2026-12-01T10:00:00.000Z';
+    let usersText =
+      'user_id,name,title,role,email,access_groups\nu-nadia,Nadia,Mgr,Member,n@x.test,Everyone';
+    let docText = '# Guide\nInitial content.';
+    let downloadCalls = 0;
+    let blockDownloads = false;
+
+    const customFetch: typeof fetch = (input) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const url = new URL(rawUrl);
+
+      if (url.pathname.endsWith('/drive/v3/files')) {
+        const query = url.searchParams.get('q') ?? '';
+        const files = query.includes("'drive-root-123' in parents")
+          ? [
+              {
+                id: 'file-users',
+                name: 'users.csv',
+                mimeType: 'text/csv',
+                modifiedTime: usersModifiedTime,
+              },
+              {
+                id: 'file-manifest',
+                name: 'manifest.csv',
+                mimeType: 'text/csv',
+                modifiedTime: '2026-12-01T10:00:00.000Z',
+              },
+              {
+                id: 'docs-folder',
+                name: 'documents',
+                mimeType: 'application/vnd.google-apps.folder',
+              },
+            ]
+          : [
+              {
+                id: 'doc-1',
+                name: 'Guide.md',
+                mimeType: 'text/markdown',
+                modifiedTime: docModifiedTime,
+              },
+            ];
+
+        return Promise.resolve(
+          new Response(JSON.stringify({ files }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+
+      downloadCalls += 1;
+      if (blockDownloads) {
+        return Promise.resolve(
+          new Response(
+            "<html><head><title>Sorry...</title></head><body><h1>We're sorry...</h1><p>...automated queries...</p></body></html>",
+            {
+              status: 403,
+              headers: { 'Content-Type': 'text/html' },
+            },
+          ),
+        );
+      }
+
+      if (url.pathname.includes('file-users')) {
+        return Promise.resolve(new Response(usersText, { status: 200 }));
+      }
+      if (url.pathname.includes('file-manifest')) {
+        return Promise.resolve(
+          new Response(
+            'doc_id,file_name,title,owner,status,last_modified,last_reviewed,access_group\nDOC-1,Guide.md,Guide,Nadia,Approved,2026-12-01,2026-12-01,Everyone',
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(docText, { status: 200 }));
+    };
+
+    const store = await createDataStore({
+      googleDriveFolderId: 'drive-root-123',
+      googleDriveApiKey: 'test-api-key',
+      driveSyncTtlMs: 5_000,
+      fetchFn: customFetch,
+      nowFn: () => clock,
+    });
+
+    expect(downloadCalls).toBe(3);
+
+    // Unchanged modifiedTime: refreshUsers and TTL ensureFresh skip all file downloads.
+    await store.refreshUsers();
+    clock += 5_000;
+    await store.ensureFresh();
+    expect(downloadCalls).toBe(3);
+
+    // Bump users.csv and Guide.md modifiedTime -> only those updated files re-download.
+    usersModifiedTime = '2026-12-01T10:05:00.000Z';
+    usersText =
+      'user_id,name,title,role,email,access_groups\nu-nadia,Nadia,Mgr,Admin,n@x.test,Everyone';
+    await store.refreshUsers();
+    expect(downloadCalls).toBe(4);
+    expect(store.getUserById('u-nadia')?.role).toBe('Admin');
+
+    docModifiedTime = '2026-12-01T10:06:00.000Z';
+    docText = '# Guide\nUpdated content.';
+    clock += 5_000;
+    await store.ensureFresh();
+    expect(downloadCalls).toBe(5);
+    expect(store.getAllDocuments()[0]?.content).toContain('Updated content.');
+
+    // HTML 403 anti-bot response is summarized cleanly without raw HTML tags.
+    blockDownloads = true;
+    await expect(store.sync()).rejects.toThrow(/automated queries/i);
+    expect(store.getSyncStatus().error).not.toContain('<html');
+  });
 });

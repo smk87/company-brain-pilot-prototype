@@ -9,7 +9,7 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "concurrently -n api,web -c cyan,magenta \"yarn dev:api\" \"yarn dev:web\"",
+    "dev": "concurrently -n api,web -c cyan,magenta \"yarn dev:api\" \"node scripts/wait-for-api.mjs && yarn dev:web\"",
     "dev:api": "yarn workspace @company-brain/api dev",
     "dev:web": "yarn workspace @company-brain/web dev",
     "build": "yarn workspace @company-brain/shared build && yarn workspace @company-brain/api build && yarn workspace @company-brain/web build",
